@@ -12,7 +12,7 @@
 	{#if assignedBin}
 		<p class="text-sm text-ink-muted">
 			Unrecognized pieces and recovery sweeps route to bin {assignedBin.global_index + 1}.
-			Pieces that exceed its size limit are held for removal.
+			Oversized pieces use it when this machine's discard opening is configured to accept them.
 		</p>
 	{:else}
 		<p class="text-sm text-ink-muted">

@@ -379,9 +379,45 @@ class ServoBusFatalTests(unittest.TestCase):
             servos=[servo], layout=DistributionLayout(layers=[layer]), piece=piece
         )
 
-        self.assertEqual(DistributionState.IDLE, positioning.step())
+        with patch("toml_config.discardAcceptsOversize", return_value=False):
+            self.assertEqual(DistributionState.IDLE, positioning.step())
         self.assertEqual("positioning.discard_too_small", positioning._occupancy_state)
         positioning.chute.moveToBin.assert_not_called()
+
+    def test_oversize_routes_when_discard_opening_is_confirmed_large(self) -> None:
+        servo = _mk_healthy_servo()
+        section = BinSection(bins=[Bin(size=BinSize.MEDIUM, category_ids=[MISC_CATEGORY])])
+        layer = Layer(sections=[section], max_dimension_mm=80.0)
+        piece = _mk_piece()
+        piece.too_big = True
+        piece.max_dimension_mm = 95.0
+        positioning = self._mk_positioning(
+            servos=[servo], layout=DistributionLayout(layers=[layer]), piece=piece
+        )
+
+        with patch("toml_config.discardAcceptsOversize", return_value=True):
+            self.assertIsNone(positioning.step())
+        self.assertEqual(MISC_CATEGORY, piece.category_id)
+        self.assertEqual((0, 0, 0), piece.destination_bin)
+        positioning.chute.moveToBin.assert_called_once()
+
+    def test_normal_category_too_large_for_layer_routes_to_large_discard(self) -> None:
+        servo = _mk_healthy_servo()
+        section = BinSection(bins=[
+            Bin(size=BinSize.MEDIUM, category_ids=["cat_a"]),
+            Bin(size=BinSize.MEDIUM, category_ids=[MISC_CATEGORY]),
+        ])
+        layer = Layer(sections=[section], max_dimension_mm=80.0)
+        piece = _mk_piece()
+        piece.max_dimension_mm = 95.0
+        positioning = self._mk_positioning(
+            servos=[servo], layout=DistributionLayout(layers=[layer]), piece=piece
+        )
+
+        with patch("toml_config.discardAcceptsOversize", return_value=True):
+            self.assertIsNone(positioning.step())
+        self.assertEqual(MISC_CATEGORY, piece.category_id)
+        self.assertEqual((0, 0, 1), piece.destination_bin)
 
     def test_repeat_detection_does_not_spam_error_or_queue(self) -> None:
         # Re-entering Positioning while the bus is still offline must not

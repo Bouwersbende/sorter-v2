@@ -214,7 +214,7 @@ class Positioning(BaseState):
                 piece.intended_layer_index = address.layer_index
                 if category_id != MISC_CATEGORY:
                     discard_address, _ = self._findOrAssignBinForCategory(MISC_CATEGORY)
-                    if discard_address is not None and not self._exceedsLayerMaxDimension(
+                    if discard_address is not None and self._discardAcceptsPiece(
                         piece, discard_address.layer_index
                     ):
                         address = discard_address
@@ -227,7 +227,7 @@ class Positioning(BaseState):
                         self._raiseNoBinAvailableIncident(piece, MISC_CATEGORY)
                         self._setOccupancyState("positioning.discard_too_small")
                         return DistributionState.IDLE
-                else:
+                elif not self._discardAcceptsPiece(piece, address.layer_index):
                     self.logger.warning(
                         f"Positioning: piece {piece.uuid} ({piece.max_dimension_mm}mm) "
                         f"exceeds discard layer limit ({layer_max}mm); holding piece"
@@ -235,6 +235,11 @@ class Positioning(BaseState):
                     self._raiseNoBinAvailableIncident(piece, MISC_CATEGORY)
                     self._setOccupancyState("positioning.discard_too_small")
                     return DistributionState.IDLE
+                else:
+                    self.logger.info(
+                        f"Positioning: physical discard accepts oversized piece {piece.uuid} "
+                        f"({piece.max_dimension_mm}mm) despite layer limit {layer_max}mm"
+                    )
 
             self.logger.info(
                 f"Positioning: moving to bin at layer={address.layer_index}, section={address.section_index}, bin={address.bin_index}"
@@ -358,6 +363,13 @@ class Positioning(BaseState):
         if not isinstance(piece_max, (int, float)):
             return False
         return float(piece_max) > layer_max
+
+    def _discardAcceptsPiece(self, piece, layer_index: int) -> bool:
+        if not self._exceedsLayerMaxDimension(piece, layer_index):
+            return True
+        from toml_config import discardAcceptsOversize
+
+        return discardAcceptsOversize()
 
     def _isLayerUsable(self, layer_index: int) -> bool:
         """Check whether this layer is currently usable for a sort move.
