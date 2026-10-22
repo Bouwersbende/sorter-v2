@@ -25,6 +25,7 @@ from subsystems.classification_channel.two_piece.flow import (
     _TrackedPiece,
     TwoPieceClassificationChannel,
 )
+from subsystems.classification_channel.two_piece.spoke_home import clearPiecesFromChannel
 from subsystems.distribution.chute import BinAddress
 from subsystems.distribution.positioning import Positioning
 from subsystems.distribution.states import DistributionState
@@ -133,11 +134,11 @@ def test_sweep_aims_discard_before_it_turns_the_platter() -> None:
 
     assert result.cleared
     assert result.destination_bin == (1, 0, 0)
-    assert [servo.open_calls for servo in servos] == [1, 0, 1]
+    assert [servo.open_calls for servo in servos] == [1, 0, 0]
     assert servos[1].close_calls == 1
     assert log.index("chute_aim") < log.index("move1"), log
     assert log.index("open0") < log.index("move1"), log
-    assert log.index("open2") < log.index("move1"), log
+    assert "open2" not in log
 
 
 def test_sweep_recommands_doors_despite_shadow_state() -> None:
@@ -149,14 +150,53 @@ def test_sweep_recommands_doors_despite_shadow_state() -> None:
 
     clearChannelByAdvancing(gc, irl, SimpleNamespace(), label="[TEST]")
 
-    assert [servo.open_calls for servo in servos] == [1, 0, 1]
+    assert [servo.open_calls for servo in servos] == [1, 0, 0]
     assert servos[1].close_calls == 1
+
+
+def test_sweep_ignores_uncalibrated_layer_below_discard() -> None:
+    gc, irl, servos, _log = _mkSweepWorld()
+    irl.distribution_layout.layers[0].sections[0].bins[0].category_ids = [MISC_CATEGORY]
+    irl.distribution_layout.layers[1].sections[0].bins[0].category_ids = []
+    servos[1].is_calibrated = False
+
+    result = clearChannelByAdvancing(gc, irl, SimpleNamespace(), label="[TEST]")
+
+    assert result.cleared
+    assert result.destination_bin == (0, 0, 0)
+    assert servos[0].close_calls == 1
+    assert servos[1].open_calls == servos[1].close_calls == 0
+
+
+def test_sweep_reports_uncalibrated_discard_door_without_advancing() -> None:
+    gc, irl, servos, log = _mkSweepWorld()
+    servos[1].is_calibrated = False
+
+    result = clearChannelByAdvancing(gc, irl, SimpleNamespace(), label="[TEST]")
+
+    assert result.reason == "discard_unavailable:layer_2_servo_uncalibrated"
+    assert result.output_deg_moved == 0
+    assert "move1" not in log
+    assert servos[1].close_calls == 0
+
+
+def test_spoke_home_fault_names_uncalibrated_layer() -> None:
+    gc, irl, servos, _log = _mkSweepWorld()
+    servos[1].is_calibrated = False
+
+    try:
+        clearPiecesFromChannel(gc, irl, SimpleNamespace())
+    except RuntimeError as exc:
+        assert "layer 2 door servo is not calibrated" in str(exc)
+        assert "Settings > Storage layers" in str(exc)
+    else:
+        raise AssertionError("Expected an actionable uncalibrated-servo fault")
 
 
 def test_sweep_holds_channel_when_servos_are_disabled() -> None:
     gc, irl, servos, log = _mkSweepWorld(disable_servos=True)
 
-    assert clearChannelByAdvancing(gc, irl, SimpleNamespace(), label="[TEST]").reason == "discard_unavailable"
+    assert clearChannelByAdvancing(gc, irl, SimpleNamespace(), label="[TEST]").reason == "discard_unavailable:motion_disabled"
     assert [servo.open_calls for servo in servos] == [0, 0, 0]
     assert log == []
 
@@ -167,7 +207,7 @@ def test_sweep_holds_channel_when_discard_is_unassigned() -> None:
 
     result = clearChannelByAdvancing(gc, irl, SimpleNamespace(), label="[TEST]")
 
-    assert result.reason == "discard_unavailable"
+    assert result.reason == "discard_unavailable:no_usable_discard_bin"
     assert [servo.close_calls for servo in servos] == [0, 0, 0]
     assert log == []
 
@@ -178,7 +218,7 @@ def test_sweep_holds_channel_when_chute_refuses_discard_aim() -> None:
 
     result = clearChannelByAdvancing(gc, irl, SimpleNamespace(), label="[TEST]")
 
-    assert result.reason == "discard_unavailable"
+    assert result.reason == "discard_unavailable:chute_aim_failed"
     assert result.output_deg_moved == 0
     assert "move1" not in log
 

@@ -25,6 +25,12 @@ class ChannelClearResult:
     destination_bin: tuple[int, int, int] | None = None
 
 
+@dataclass(frozen=True)
+class DiscardAimResult:
+    destination_bin: tuple[int, int, int] | None
+    reason: str
+
+
 def _carouselStepper(irl: Any) -> Any:
     # These three attributes are aliases for the same physical motor (see
     # irl/config.py); try each so the helper works regardless of which name a
@@ -58,7 +64,7 @@ def channelOccupied(gc: Any) -> Optional[bool]:
     return None
 
 
-def aimPhysicalDiscard(gc: Any, irl: Any, label: str = LOG_TAG, settle_timeout_s: float = 2.0) -> tuple[int, int, int] | None:
+def aimPhysicalDiscard(gc: Any, irl: Any, label: str = LOG_TAG, settle_timeout_s: float = 2.0) -> DiscardAimResult:
     """Aim and set doors for the assigned physical discard bin before sweeping.
 
     Failure leaves the channel stationary. Never sweep into the bucket or a
@@ -72,15 +78,15 @@ def aimPhysicalDiscard(gc: Any, irl: Any, label: str = LOG_TAG, settle_timeout_s
     layout = getattr(irl, "distribution_layout", None)
     if chute is None or layout is None or not getattr(chute, "homed", False):
         gc.logger.warning(f"{label} channel clear: physical discard chute is not homed")
-        return None
+        return DiscardAimResult(None, "chute_not_homed")
     if getattr(gc, "disable_chute", False) or getattr(gc, "disable_servos", False):
         gc.logger.warning(f"{label} channel clear: chute or servos disabled")
-        return None
+        return DiscardAimResult(None, "motion_disabled")
     try:
         counts = get_current_bin_piece_counts()
     except Exception as exc:
         gc.logger.warning(f"{label} channel clear: cannot read discard capacity: {exc}")
-        return None
+        return DiscardAimResult(None, "discard_capacity_unavailable")
     selected = None
     for layer_index, layer in enumerate(layout.layers):
         if not getattr(layer, "enabled", True):
@@ -104,20 +110,26 @@ def aimPhysicalDiscard(gc: Any, irl: Any, label: str = LOG_TAG, settle_timeout_s
             break
     if selected is None:
         gc.logger.warning(f"{label} channel clear: no usable physical discard bin")
-        return None
+        return DiscardAimResult(None, "no_usable_discard_bin")
 
     servos = list(getattr(irl, "servos", []) or [])
     if selected.layer_index >= len(servos):
         gc.logger.warning(f"{label} channel clear: discard layer has no servo")
-        return None
+        return DiscardAimResult(None, "discard_servo_missing")
+    # Only doors above the target can intercept a falling piece. A disabled
+    # layer below discard may have no calibration, and moving it is unnecessary.
+    routed_servos = servos[: selected.layer_index + 1]
     deadline = time.monotonic() + max(0.0, settle_timeout_s)
-    for i, servo in enumerate(servos):
+    for i, servo in enumerate(routed_servos):
         try:
+            if not getattr(servo, "is_calibrated", True):
+                gc.logger.warning(f"{label} channel clear: layer {i + 1} door servo is not calibrated")
+                return DiscardAimResult(None, f"layer_{i + 1}_servo_uncalibrated")
             while not servo.stopped and time.monotonic() < deadline:
                 time.sleep(0.02)
             if not servo.stopped or not getattr(servo, "available", True):
                 gc.logger.warning(f"{label} channel clear: layer {i} servo unavailable")
-                return None
+                return DiscardAimResult(None, f"layer_{i + 1}_servo_unavailable")
             if i == selected.layer_index:
                 if hasattr(servo, "apply_close_speed"):
                     servo.apply_close_speed()
@@ -128,35 +140,35 @@ def aimPhysicalDiscard(gc: Any, irl: Any, label: str = LOG_TAG, settle_timeout_s
                 accepted = servo.open()
             if accepted is False:
                 gc.logger.warning(f"{label} channel clear: layer {i} door refused command")
-                return None
+                return DiscardAimResult(None, f"layer_{i + 1}_door_refused_command")
         except Exception as exc:
             gc.logger.warning(f"{label} channel clear: layer {i} door failed: {exc}")
-            return None
+            return DiscardAimResult(None, f"layer_{i + 1}_door_failed")
     while time.monotonic() < deadline:
         try:
-            if all(bool(getattr(servo, "stopped", True)) for servo in servos):
+            if all(bool(getattr(servo, "stopped", True)) for servo in routed_servos):
                 break
         except Exception:
-            return None
+            return DiscardAimResult(None, "door_state_unavailable")
         time.sleep(0.02)
-    if not all(bool(getattr(servo, "stopped", False)) for servo in servos):
+    if not all(bool(getattr(servo, "stopped", False)) for servo in routed_servos):
         gc.logger.warning(f"{label} channel clear: layer doors did not settle")
-        return None
+        return DiscardAimResult(None, "door_settle_timeout")
     try:
         while not chute.stepper.stopped and time.monotonic() < deadline:
             time.sleep(0.02)
         if not chute.stepper.stopped:
             gc.logger.warning(f"{label} channel clear: chute did not settle")
-            return None
+            return DiscardAimResult(None, "chute_settle_timeout")
         angle = chute.getAngleForBin(selected)
         if angle is None or chute.moveToAngleBlocking(angle, timeout_buffer_ms=1500) is None:
             gc.logger.warning(f"{label} channel clear: chute could not aim at physical discard")
-            return None
+            return DiscardAimResult(None, "chute_aim_failed")
     except Exception as exc:
         gc.logger.warning(f"{label} channel clear: discard aim failed: {exc}")
-        return None
+        return DiscardAimResult(None, "chute_aim_failed")
     gc.logger.info(f"{label} channel clear: aimed at discard bin {selected}")
-    return (selected.layer_index, selected.section_index, selected.bin_index)
+    return DiscardAimResult((selected.layer_index, selected.section_index, selected.bin_index), "aimed")
 
 
 def _advanceOneStep(stepper: Any, step_microsteps: int, speed_usteps_per_s: int) -> bool:
@@ -213,9 +225,10 @@ def clearChannelByAdvancing(
         C4_TRAVEL_SIGN * abs(step_output_deg)
     )
 
-    destination_bin = aimPhysicalDiscard(gc, irl, label)
-    if destination_bin is None:
-        return ChannelClearResult(False, bool(occupied), 0.0, "discard_unavailable")
+    aim = aimPhysicalDiscard(gc, irl, label)
+    if aim.destination_bin is None:
+        return ChannelClearResult(False, bool(occupied), 0.0, f"discard_unavailable:{aim.reason}")
+    destination_bin = aim.destination_bin
 
     if occupied is None:
         gc.logger.info(

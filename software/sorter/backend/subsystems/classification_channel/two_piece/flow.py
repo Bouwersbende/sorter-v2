@@ -587,7 +587,7 @@ class TwoPieceClassificationChannel(Rev01BaseState):
                 self.logger.warning(
                     f"{LOG_TAG} loose-piece discard sweep held the channel ({result.reason})"
                 )
-                if result.reason == "discard_unavailable":
+                if result.reason.startswith("discard_unavailable:"):
                     import incidents
 
                     incidents.report(
