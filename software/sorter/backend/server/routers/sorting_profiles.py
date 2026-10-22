@@ -17,7 +17,7 @@ from bin_contents import start_new_sorting_session
 from local_state import get_hive_config, get_sorting_profile_sync_state, set_sorting_profile_sync_state
 from server import shared_state
 from server.hive_models import HiveClient, HiveError
-from sorting_profile import profileSummary, validateQuotaProfile
+from sorting_profile import MISC_CATEGORY, profileSummary, validateQuotaProfile
 from server.routers.bins import (
     clear_bin_category_assignments,
     _current_bin_categories,
@@ -129,19 +129,24 @@ def _preassign_bins_from_rules(artifact: dict[str, Any]) -> int:
         return 0
 
     categories = _current_bin_categories()
+    bins = [bin_categories for layer in categories for section in layer for bin_categories in section]
     assigned = 0
-    for layer in categories:
-        for section in layer:
-            for bin_categories in section:
-                if assigned >= len(rule_ids):
-                    continue
-                bin_categories.clear()
-                bin_categories.append(rule_ids[assigned])
-                assigned += 1
-    # No MISC auto-reservation here — unmatched pieces fall through to the
-    # bottom tray via distribution's passthrough branch, which the UI now
-    # renders as a virtual bin. Reserving a real bin for MISC wastes a
-    # physical slot.
+    for bin_categories in bins:
+        if assigned >= len(rule_ids):
+            continue
+        bin_categories.clear()
+        bin_categories.append(rule_ids[assigned])
+        assigned += 1
+    # A profile may explicitly share its default category's physical bin with
+    # MISC. This uses no extra slot, and leaves the bottom bucket as the
+    # fallback for oversized pieces and any piece that cannot use a bin.
+    if artifact.get("misc_shares_default_bin") is True:
+        default_category = artifact.get("default_category_id")
+        if isinstance(default_category, str) and default_category != MISC_CATEGORY:
+            for bin_categories in bins:
+                if default_category in bin_categories:
+                    bin_categories.append(MISC_CATEGORY)
+                    break
     if assigned > 0:
         _apply_and_persist_bin_categories(categories)
     return assigned

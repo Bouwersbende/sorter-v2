@@ -926,7 +926,7 @@
 				/>
 			{/each}
 
-			<DiscardBinCard />
+			<DiscardBinCard assignedBin={layers.flatMap((layer) => layer.bins).find((bin) => bin.category_ids.includes('misc'))} />
 		{/if}
 	</div>
 </AppShell>

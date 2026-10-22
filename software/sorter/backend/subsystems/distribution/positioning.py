@@ -211,9 +211,8 @@ class Positioning(BaseState):
                 # send this piece to the discard bucket.
                 return DistributionState.IDLE
             if address is None:
-                # MISC is the intentional reject/default category. It should
-                # pass through to the bottom tray without claiming a real bin
-                # and without raising the operator no-bin incident.
+                # MISC has no usable assigned bin, so use the bottom bucket
+                # without raising an operator no-bin incident.
                 if (
                     category_id != MISC_CATEGORY
                     and not self._consumeNoBinPassthroughApproval(piece)
@@ -831,11 +830,7 @@ class Positioning(BaseState):
                         continue
                     count = piece_counts.get((layer_idx, section_idx, bin_idx), 0)
                     is_full = max_per_bin is not None and count >= max_per_bin
-                    if (
-                        category_id != MISC_CATEGORY
-                        and category_id in b.category_ids
-                        and not is_full
-                    ):
+                    if category_id in b.category_ids and not is_full:
                         matching_candidates.append(address)
                         continue
                     if b.category_ids:
@@ -876,10 +871,9 @@ class Positioning(BaseState):
         if matching_candidates:
             return random.choice(matching_candidates), False
 
-        # MISC must never claim or use a real bin. The discard bucket below
-        # the chute (rendered in the UI as the virtual Discard Bin) is what
-        # catches misc passthrough; treating MISC as a physical bin category
-        # silently swaps that behavior.
+        # MISC uses a physical bin only when the operator explicitly assigned
+        # one. Never claim an empty bin for it automatically; with no assigned
+        # bin, the bottom bucket remains the passthrough destination.
         if first_unassigned is not None and category_id != MISC_CATEGORY:
             address, b = first_unassigned
             b.category_ids = [category_id]

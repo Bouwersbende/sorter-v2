@@ -295,7 +295,7 @@ class ServoBusFatalTests(unittest.TestCase):
         self.assertEqual("positioning.passthrough_no_bin", positioning._occupancy_state)
         servo.open.assert_called_once()
 
-    def test_misc_assigned_bin_is_ignored_for_bottom_passthrough(self) -> None:
+    def test_misc_assigned_bin_routes_to_physical_bin(self) -> None:
         servo = _mk_healthy_servo()
         section = BinSection(bins=[Bin(size=BinSize.MEDIUM, category_ids=[MISC_CATEGORY])])
         layer = Layer(sections=[section])
@@ -309,12 +309,25 @@ class ServoBusFatalTests(unittest.TestCase):
 
         next_state = positioning.step()
 
-        self.assertEqual(DistributionState.READY, next_state)
+        self.assertIsNone(next_state)
         self.assertIsNone(self.runtime_stats.snapshot().get("active_incident"))
-        self.assertIsNone(positioning._piece.destination_bin)
-        self.assertEqual("positioning.passthrough_no_bin", positioning._occupancy_state)
+        self.assertEqual((0, 0, 0), positioning._piece.destination_bin)
+        positioning.chute.moveToBin.assert_called_once()
+
+    def test_oversize_still_passes_through_with_misc_bin_assigned(self) -> None:
+        servo = _mk_healthy_servo()
+        section = BinSection(bins=[Bin(size=BinSize.MEDIUM, category_ids=[MISC_CATEGORY])])
+        layout = DistributionLayout(layers=[Layer(sections=[section])])
+        piece = _mk_piece()
+        piece.too_big = True
+        positioning = self._mk_positioning(
+            servos=[servo], layout=layout, piece=piece,
+            sorting_profile=_AllCategoriesProfile(MISC_CATEGORY),
+        )
+
+        self.assertEqual(DistributionState.READY, positioning.step())
+        self.assertIsNone(piece.destination_bin)
         positioning.chute.moveToBin.assert_not_called()
-        servo.open.assert_called_once()
 
     def test_repeat_detection_does_not_spam_error_or_queue(self) -> None:
         # Re-entering Positioning while the bus is still offline must not
