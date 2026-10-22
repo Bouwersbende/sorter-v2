@@ -79,9 +79,19 @@ def aimPhysicalDiscard(gc: Any, irl: Any, label: str = LOG_TAG, settle_timeout_s
     if chute is None or layout is None or not getattr(chute, "homed", False):
         gc.logger.warning(f"{label} channel clear: physical discard chute is not homed")
         return DiscardAimResult(None, "chute_not_homed")
-    if getattr(gc, "disable_chute", False) or getattr(gc, "disable_servos", False):
-        gc.logger.warning(f"{label} channel clear: chute or servos disabled")
+    if getattr(gc, "disable_chute", False):
+        gc.logger.warning(f"{label} channel clear: chute disabled")
         return DiscardAimResult(None, "motion_disabled")
+    fixed_flap = bool(getattr(gc, "fixed_closed_single_layer", False))
+    if getattr(gc, "disable_servos", False) and not fixed_flap:
+        gc.logger.warning(f"{label} channel clear: servos disabled without fixed closed flap mode")
+        return DiscardAimResult(None, "motion_disabled")
+    if fixed_flap:
+        from irl.bin_layout import fixedClosedSingleLayerReady
+
+        if not fixedClosedSingleLayerReady(layout):
+            gc.logger.warning(f"{label} channel clear: fixed closed flap requires only layer 1 enabled")
+            return DiscardAimResult(None, "fixed_flap_layout_invalid")
     try:
         counts = get_current_bin_piece_counts()
     except Exception as exc:
@@ -112,13 +122,19 @@ def aimPhysicalDiscard(gc: Any, irl: Any, label: str = LOG_TAG, settle_timeout_s
         gc.logger.warning(f"{label} channel clear: no usable physical discard bin")
         return DiscardAimResult(None, "no_usable_discard_bin")
 
-    servos = list(getattr(irl, "servos", []) or [])
-    if selected.layer_index >= len(servos):
-        gc.logger.warning(f"{label} channel clear: discard layer has no servo")
-        return DiscardAimResult(None, "discard_servo_missing")
-    # Only doors above the target can intercept a falling piece. A disabled
-    # layer below discard may have no calibration, and moving it is unnecessary.
-    routed_servos = servos[: selected.layer_index + 1]
+    if fixed_flap:
+        if selected.layer_index != 0:
+            return DiscardAimResult(None, "fixed_flap_target_invalid")
+        gc.logger.info(f"{label} channel clear: layer 1 flap is fixed closed; no servo command")
+        routed_servos = []
+    else:
+        servos = list(getattr(irl, "servos", []) or [])
+        if selected.layer_index >= len(servos):
+            gc.logger.warning(f"{label} channel clear: discard layer has no servo")
+            return DiscardAimResult(None, "discard_servo_missing")
+        # Only doors above the target can intercept a falling piece. A disabled
+        # layer below discard may have no calibration, and moving it is unnecessary.
+        routed_servos = servos[: selected.layer_index + 1]
     deadline = time.monotonic() + max(0.0, settle_timeout_s)
     for i, servo in enumerate(routed_servos):
         try:

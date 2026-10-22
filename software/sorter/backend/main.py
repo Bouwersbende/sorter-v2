@@ -697,7 +697,10 @@ def main() -> None:
             )
 
         if gc.disable_servos:
-            gc.logger.info("Servo control disabled via --disable servos")
+            gc.logger.info(
+                "Servo control disabled: fixed closed layer 1"
+                if gc.fixed_closed_single_layer else "Servo control disabled via --disable servos"
+            )
         else:
             shared_state.setHardwareStatus(homing_step="Opening servos...")
             gc.logger.info("Opening all layer servos...")
@@ -806,7 +809,10 @@ def main() -> None:
         setHardwareRuntimeIRL(irl)
 
         if gc.disable_servos:
-            gc.logger.info("Servo control disabled via --disable servos")
+            gc.logger.info(
+                "Servo control disabled: fixed closed layer 1"
+                if gc.fixed_closed_single_layer else "Servo control disabled via --disable servos"
+            )
         else:
             shared_state.setHardwareStatus(homing_step="Opening servos...")
             for servo in irl.servos:

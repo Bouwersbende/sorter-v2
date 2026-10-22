@@ -1111,6 +1111,16 @@ def _bindHardware(irl_interface: IRLInterface, config: IRLConfig, gc: GlobalConf
     bin_layout = config.bin_layout_config
     irl_interface.distribution_layout = mkLayoutFromConfig(bin_layout)
 
+    if getattr(gc, "fixed_closed_single_layer", False):
+        from .bin_layout import fixedClosedSingleLayerReady
+
+        if not fixedClosedSingleLayerReady(irl_interface.distribution_layout):
+            raise HardwareFault(
+                "Fixed flap layout invalid",
+                "Fixed closed flap mode requires only layer 1 enabled. Disable all lower layers before homing.",
+            )
+        gc.logger.info("Fixed closed layer 1: no servo controller; chute remains active")
+
     from .bin_layout import calibratedAnglesForLayer
 
     # Initialize servos — either Waveshare SC bus or PCA9685 (default)

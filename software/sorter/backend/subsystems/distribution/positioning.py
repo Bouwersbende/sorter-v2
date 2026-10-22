@@ -382,6 +382,13 @@ class Positioning(BaseState):
         no-op gate but gets cleared automatically once the servo reports
         healthy again.
         """
+        if getattr(self.gc, "fixed_closed_single_layer", False):
+            from irl.bin_layout import fixedClosedSingleLayerReady
+
+            if layer_index != 0 or not fixedClosedSingleLayerReady(self.layout):
+                self._markLayerUnavailable(layer_index, "fixed closed flap mode requires only layer 1")
+                return False
+            return True
         if self.gc.disable_servos:
             return True
         if layer_index >= len(self.irl.servos):
@@ -630,6 +637,8 @@ class Positioning(BaseState):
             pass
 
     def _selectDoor(self, target_layer_index: int) -> bool:
+        if getattr(self.gc, "fixed_closed_single_layer", False):
+            return self._isLayerUsable(target_layer_index)
         if self.gc.disable_servos:
             return True
         if not self._isLayerUsable(target_layer_index):

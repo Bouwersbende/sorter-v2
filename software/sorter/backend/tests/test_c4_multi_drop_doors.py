@@ -168,6 +168,36 @@ def test_sweep_ignores_uncalibrated_layer_below_discard() -> None:
     assert servos[1].open_calls == servos[1].close_calls == 0
 
 
+def test_sweep_aims_discard_without_servo_on_fixed_closed_layer() -> None:
+    gc, irl, servos, log = _mkSweepWorld(disable_servos=True)
+    gc.fixed_closed_single_layer = True
+    irl.distribution_layout.layers[0].sections[0].bins[0].category_ids = [MISC_CATEGORY]
+    irl.distribution_layout.layers[1].sections[0].bins[0].category_ids = []
+    for layer in irl.distribution_layout.layers[1:]:
+        layer.enabled = False
+    irl.servos = []
+
+    result = clearChannelByAdvancing(gc, irl, SimpleNamespace(), label="[TEST]")
+
+    assert result.cleared
+    assert result.destination_bin == (0, 0, 0)
+    assert "chute_aim" in log
+    assert "move1" in log
+    assert sum(servo.open_calls + servo.close_calls for servo in servos) == 0
+
+
+def test_fixed_closed_flap_refuses_a_second_enabled_layer() -> None:
+    gc, irl, _servos, log = _mkSweepWorld(disable_servos=True)
+    gc.fixed_closed_single_layer = True
+    irl.servos = []
+
+    result = clearChannelByAdvancing(gc, irl, SimpleNamespace(), label="[TEST]")
+
+    assert result.reason == "discard_unavailable:fixed_flap_layout_invalid"
+    assert result.output_deg_moved == 0
+    assert "chute_aim" not in log
+
+
 def test_sweep_reports_uncalibrated_discard_door_without_advancing() -> None:
     gc, irl, servos, log = _mkSweepWorld()
     servos[1].is_calibrated = False
@@ -450,6 +480,22 @@ def _mkPositioning(shared, servos, log):
         False,
     )
     return positioning
+
+
+def test_positioning_uses_only_fixed_closed_layer_without_servos() -> None:
+    positioning = Positioning.__new__(Positioning)
+    positioning.gc = SimpleNamespace(disable_servos=True, fixed_closed_single_layer=True)
+    positioning.logger = _Logger()
+    positioning._blocked_layers = set()
+    positioning._servo_offline_layers = set()
+    positioning.layout = DistributionLayout(layers=[Layer(), Layer(enabled=False)])
+
+    assert positioning._isLayerUsable(0)
+    assert positioning._selectDoor(0)
+    assert not positioning._isLayerUsable(1)
+    positioning.layout.layers[1].enabled = True
+    assert not positioning._isLayerUsable(0)
+    assert not positioning._selectDoor(0)
 
 
 def _mkClassifiedPiece(shared) -> KnownObject:
