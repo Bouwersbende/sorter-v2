@@ -113,12 +113,6 @@ _STAGE_STEP_DEG = 25.0
 # very next turn of the platter; two cycles covers the one after it as well.
 _BUCKET_HOLD_EJECTS = 2
 
-# The head goes out with the turn that stages the next piece. When no next
-# piece has come for this long (the feeder ran dry, or stalled), it goes out on
-# its own, to its bin, instead of waiting for the stall watchdog to sweep the
-# channel into the bucket.
-_HEAD_ALONE_AFTER_S = 12.0
-
 # A piece that does not fall off the exit (a tire's rubber grips the platter)
 # rides on around the channel, past the camera, and comes back into the drop
 # zone, where it is photographed and classified again: one piece, two records.
@@ -218,7 +212,8 @@ _KEEP_ON_MIN_GAP_DEG = 25.0
 # means it was paused, or held by an incident.
 _RESUME_GAP_S = 1.0
 
-# Safety ceilings so a move that never resolves can't wedge the machine forever.
+# Timeouts stop blind movement. The stall watchdog handles a piece that stays
+# visible; it must never be counted as dropped solely because time elapsed.
 _EJECT_TIMEOUT_S = 15.0
 _STAGE_TIMEOUT_S = 15.0
 
@@ -283,6 +278,7 @@ class _TrackedPiece:
         # When it was committed, and how often it has been pushed since because
         # it was still seen at the exit (see _LINGER_AFTER_EJECT_S).
         self.ejected_at: Optional[float] = None
+        self.eject_timeout_noted = False
         self.push_offs = 0
         # Two+ pieces landed in the drop zone at once -> can't classify reliably,
         # route to the misc bin. multi_drop_group ties the clump's distinct track
@@ -1311,86 +1307,64 @@ class TwoPieceClassificationChannel(Rev01BaseState):
     # ----------------------------------------------------------------- movement
 
     def _maybeStartRotation(self) -> None:
-        # The ONLY two rotation triggers, both requiring a captured drop piece to
-        # bring into the channel:
-        #   1. no head on the channel       -> stage the drop piece (no eject)
-        #   2. head ready to ship           -> eject it AND stage the drop piece
-        # If a head exists but is not ready yet, we wait (don't rotate a not-ready
-        # piece toward the fall-off).
-        drop = self._dropPiece()
-        if drop is None or not drop.capture_done:
-            self._maybeEjectHeadAlone()
-            return
+        # Drain the forward queue one piece at a time. A turn sized to stage
+        # a drop-zone piece must never carry another forward piece across the
+        # fall-off while the chute is aimed for the current head.
         head = self._headPiece()
-        if head is None:
-            self._stage_target = drop
-            self._eject_target = None
-            self._enterPhase(_Phase.STAGING)
-            self._rotation_started_at = time.monotonic()
-            self._cycles.rotated(time.time(), ejecting=False)
-            self.logger.info(f"{LOG_TAG} ROTATE: stage track={drop.track_id} (no head)")
-        elif self._headReady(head):
-            self._stage_target = drop
+        if head is not None:
+            if not self._headReady(head):
+                return
+            self._stage_target = None
             self._eject_target = head
             self._enterPhase(_Phase.EJECTING)
             self._rotation_started_at = time.monotonic()
             self._cycles.rotated(time.time(), ejecting=True)
-            self.logger.info(
-                f"{LOG_TAG} ROTATE: eject track={head.track_id} + stage track={drop.track_id}"
-            )
+            self.logger.info(f"{LOG_TAG} ROTATE: eject track={head.track_id} alone")
+            return
 
-    def _maybeEjectHeadAlone(self) -> None:
-        # Counted from when the feeder was let in, or, while its gate stays shut
-        # with no piece to photograph, from when the channel stopped: a piece
-        # left straddling the drop zone's edge (its centre out, its box in)
-        # reads as an occupied drop zone, so no next piece could ever come and
-        # only the stall watchdog's sweep moved the channel on.
-        since = self._ready_since if self._ready_since is not None else self._phase_started_at
-        if time.monotonic() - since < _HEAD_ALONE_AFTER_S:
+        drop = self._dropPiece()
+        if drop is None or not drop.capture_done:
             return
-        head = self._headPiece()
-        if head is None or not self._headReady(head):
-            return
-        self._stage_target = None
-        self._eject_target = head
-        self._enterPhase(_Phase.EJECTING)
-        self.logger.info(
-            f"{LOG_TAG} ROTATE: eject track={head.track_id} alone "
-            f"(no next piece for {_HEAD_ALONE_AFTER_S:.0f} s)"
-        )
+        self._stage_target = drop
+        self._eject_target = None
+        self._enterPhase(_Phase.STAGING)
+        self._rotation_started_at = time.monotonic()
+        self._cycles.rotated(time.time(), ejecting=False)
+        self.logger.info(f"{LOG_TAG} ROTATE: stage track={drop.track_id} (forward zone clear)")
 
     def _ejecting(self, state, stopped: bool, now: float) -> None:
         target = self._eject_target
         if target is None:
-            self._enterPhase(_Phase.STAGING)
+            self._enterPhase(_Phase.WAITING)
             return
         gone_for = now - target.last_seen
         timed_out = (now - self._phase_started_at) > _EJECT_TIMEOUT_S
-        if gone_for >= _EJECT_GONE_CONFIRM_S or timed_out:
-            # Track id gone (debounced) == the piece dropped off the fall-off ==
-            # ejected. Commit it to distribution; the chute was already aimed.
-            self._rememberEject(target, timed_out=gone_for < _EJECT_GONE_CONFIRM_S)
+        if gone_for >= _EJECT_GONE_CONFIRM_S:
+            # A sustained lost track is the exit signal. Time alone is not:
+            # the piece might still be riding the platter.
+            self._rememberEject(target, timed_out=timed_out)
             self._commitToDistribution(target)
             self._cycles.ejected(time.time())
             if self._bucket_hold_cycles > 0:
                 self._bucket_hold_cycles -= 1
                 if self._bucket_hold_cycles == 0:
                     self._releaseBucket("loose piece has had its cycles to fall")
-            if timed_out and gone_for < _EJECT_GONE_CONFIRM_S:
+            self.logger.info(f"{LOG_TAG} ejected track={target.track_id} (id gone)")
+            self._eject_target = None
+            self._enterPhase(_Phase.WAITING)
+            return
+        if timed_out:
+            if not target.eject_timeout_noted:
+                target.eject_timeout_noted = True
                 self.logger.warning(
-                    f"{LOG_TAG} EJECT timeout track={target.track_id} — committing anyway"
+                    f"{LOG_TAG} EJECT timeout track={target.track_id} — still visible, not counted; waiting for stall recovery"
                 )
                 notePieceProblem(
                     target.known_object,
                     "eject_timeout",
-                    f"It was still on the channel {_EJECT_TIMEOUT_S:.0f} s after the turn meant to "
-                    f"drop it into its bin; it was counted as dropped anyway.",
+                    f"Still visible on the channel after {_EJECT_TIMEOUT_S:.0f} s; not counted as dropped.",
                     after_s=now - self._phase_started_at,
                 )
-            else:
-                self.logger.info(f"{LOG_TAG} ejected track={target.track_id} (id gone)")
-            self._eject_target = None
-            self._enterPhase(_Phase.STAGING)
             return
         if gone_for > 0.0:
             return  # id missing (likely just dropped) — stop pushing, let it confirm
@@ -1406,15 +1380,12 @@ class TwoPieceClassificationChannel(Rev01BaseState):
                 to_middle = float(gap) - float(pieces[0].com_forward_to_exit_deg)
                 gap = float(target.gap_to_exit) + to_middle
             if gap is not None and gap > self.ctx.config.discharge_center_tolerance_deg:
-                # One move for the whole cycle: far enough to drop the head, and
-                # to bring the piece being staged to the holding band, so the
-                # staging that follows has nothing left to do — short of bringing
-                # a piece waiting behind the head up to the exit.
-                move = max(gap, self._stageGap())
-                move = min(self.ctx.config.discharge_max_move_output_deg, move)
+                move = min(self.ctx.config.discharge_max_move_output_deg, gap)
                 limit = self._keepOnLimit(exclude=target)
                 if limit is not None:
-                    move = max(gap, min(move, limit))
+                    move = min(move, limit)
+                if move <= 0:
+                    return
                 self.startOutputMove(
                     C4_TRAVEL_SIGN * move, self.ctx.config.discharge_speed_usteps_per_s
                 )
@@ -1434,21 +1405,6 @@ class TwoPieceClassificationChannel(Rev01BaseState):
             room = gap - _KEEP_ON_MIN_GAP_DEG
             limit = room if limit is None else min(limit, room)
         return limit
-
-    def _stageGap(self) -> float:
-        """How far the piece being staged is from the start of the holding band
-        (the precise zone); 0 when unknown."""
-        target = self._stage_target
-        if target is None or target.gap_to_exit is None:
-            return 0.0
-        perception_service = getattr(self.gc, "perception_service", None)
-        channels = perception_service.channels() if perception_service is not None else {}
-        channel = channels.get(4)
-        if channel is None or not channel.precise_sections:
-            return 0.0
-        from perception.channel import SECTION_DEG
-
-        return max(0.0, float(target.gap_to_exit) - len(channel.precise_sections) * SECTION_DEG)
 
     def _staging(self, state, stopped: bool, now: float) -> None:
         # Advance the platter until the DROP ZONE IS CLEAR — i.e. the new piece and

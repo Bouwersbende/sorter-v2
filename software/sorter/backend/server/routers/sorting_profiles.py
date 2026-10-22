@@ -17,7 +17,7 @@ from bin_contents import start_new_sorting_session
 from local_state import get_hive_config, get_sorting_profile_sync_state, set_sorting_profile_sync_state
 from server import shared_state
 from server.hive_models import HiveClient, HiveError
-from sorting_profile import profileSummary
+from sorting_profile import profileSummary, validateQuotaProfile
 from server.routers.bins import (
     clear_bin_category_assignments,
     _current_bin_categories,
@@ -509,6 +509,8 @@ def apply_sorting_profile(payload: ApplySortingProfilePayload) -> dict[str, Any]
     except Exception as exc:
         raise _hive_http_error(exc) from exc
 
+    _validate_quotas_or_400(artifact)
+
     artifact_hash = str(artifact.get("artifact_hash") or "")
     _atomic_write_json(shared_state.gc_ref.sorting_profile_path, artifact)
     reloaded = _reload_runtime_profile()
@@ -637,6 +639,13 @@ def _is_profile_artifact(artifact: Any) -> bool:
     )
 
 
+def _validate_quotas_or_400(artifact: dict[str, Any]) -> None:
+    try:
+        validateQuotaProfile(artifact)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _load_local_artifact(path: Path) -> dict[str, Any]:
     try:
         with open(path, "r") as handle:
@@ -648,6 +657,7 @@ def _load_local_artifact(path: Path) -> dict[str, Any]:
             status_code=400,
             detail="Profile is not a valid sorting profile (it has neither a program nor a part map).",
         )
+    _validate_quotas_or_400(artifact)
     return artifact
 
 
@@ -723,6 +733,7 @@ def upload_local_sorting_profile(payload: UploadLocalSortingProfilePayload) -> d
             status_code=400,
             detail="Uploaded JSON is not a valid sorting profile (it has neither a program nor a part map).",
         )
+    _validate_quotas_or_400(artifact)
     name = (payload.name or "").strip()
     if name:
         artifact = {**artifact, "name": name}

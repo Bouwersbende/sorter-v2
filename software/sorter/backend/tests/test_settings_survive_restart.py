@@ -412,12 +412,14 @@ def test_saving_the_chute_from_the_setup_wizard_keeps_its_saved_speed(machine) -
 
     saved = _saved(machine)["chute"]
     assert saved["operating_speed_microsteps_per_second"] == 1500
-    assert saved["first_section_offset_deg"] == 58.23
+    assert saved["first_section_offset_deg"] == 45.45  # 58.23 - half of the first bin's 25.56° slot
+    assert saved["first_bin_center"] == 58.23
     assert saved["section_width_deg"] == round(60 - 8.88, 4)
     board = _Board(SOCKETS)
     irl = _start(board)
     assert irl.chute.operating_speed_microsteps_per_second == 1500
-    assert irl.chute.first_section_offset_deg == 58.23
+    assert irl.chute.first_section_offset_deg == 45.45
+    assert irl.chute.first_bin_center == pytest.approx(58.23)
 
 
 def test_servo_speeds_survive_the_setup_wizards_servo_save_and_apply_at_start(machine) -> None:
