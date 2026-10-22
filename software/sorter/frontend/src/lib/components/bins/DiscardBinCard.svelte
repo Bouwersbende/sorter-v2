@@ -12,8 +12,8 @@
 	{#if assignedBin}
 		<p class="text-sm text-ink-muted">
 			Unrecognized pieces and categories without an available bin route to bin
-			{assignedBin.global_index + 1}. Oversized pieces and pieces that cannot safely use a bin
-			still fall into the bottom bucket.
+			{assignedBin.global_index + 1}. Oversized pieces, loose-piece recovery, and channel-clearing
+			sweeps still use the bottom bucket.
 		</p>
 	{:else}
 		<p class="text-sm text-ink-muted">

@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from defs.events import PauseCommandEvent
-from defs.known_object import KnownObject
+from defs.known_object import ClassificationStatus, KnownObject
 from irl.bin_layout import Bin, BinSection, BinSize, DistributionLayout, Layer
 from runtime_stats import RuntimeStatsCollector
 from server import shared_state
@@ -311,6 +311,32 @@ class ServoBusFatalTests(unittest.TestCase):
 
         self.assertIsNone(next_state)
         self.assertIsNone(self.runtime_stats.snapshot().get("active_incident"))
+        self.assertEqual((0, 0, 0), positioning._piece.destination_bin)
+        positioning.chute.moveToBin.assert_called_once()
+
+    def test_unidentified_and_multi_drop_rejects_use_assigned_misc_bin(self) -> None:
+        for status in (ClassificationStatus.unknown, ClassificationStatus.multi_drop_fail):
+            with self.subTest(status=status):
+                servo = _mk_healthy_servo()
+                section = BinSection(bins=[Bin(size=BinSize.MEDIUM, category_ids=[MISC_CATEGORY])])
+                layout = DistributionLayout(layers=[Layer(sections=[section])])
+                piece = KnownObject(part_id=None, classification_status=status)
+                positioning = self._mk_positioning(servos=[servo], layout=layout, piece=piece)
+
+                self.assertIsNone(positioning.step())
+                self.assertEqual(MISC_CATEGORY, piece.category_id)
+                self.assertEqual((0, 0, 0), piece.destination_bin)
+                positioning.chute.moveToBin.assert_called_once()
+
+    def test_unassigned_category_uses_physical_misc_bin(self) -> None:
+        servo = _mk_healthy_servo()
+        section = BinSection(bins=[Bin(size=BinSize.MEDIUM, category_ids=[MISC_CATEGORY])])
+        layout = DistributionLayout(layers=[Layer(sections=[section])])
+        positioning = self._mk_positioning(
+            servos=[servo], layout=layout, sorting_profile=_AllCategoriesProfile("no-bin")
+        )
+
+        self.assertIsNone(positioning.step())
         self.assertEqual((0, 0, 0), positioning._piece.destination_bin)
         positioning.chute.moveToBin.assert_called_once()
 
