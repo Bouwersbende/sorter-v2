@@ -76,6 +76,19 @@ class TestProgram:
 
 
 class TestKits:
+    def test_reset_starts_set_progress_again_and_persists(self, no_saved_progress):
+        tracker = SetProgressTracker(INVENTORIES, artifact_hash="h")
+        tracker.record("3001", "5", "kit")
+        tracker.record("3001", "5", "kit")
+        assert tracker.isFull("kit", "3001", "5")
+
+        tracker.reset()
+
+        assert tracker.get_progress()["sets"][0]["total_found"] == 0
+        assert not tracker.isFull("kit", "3001", "5")
+        assert no_saved_progress["state"]["progress"]["kit"]["5-3001"] == 0
+        assert SetProgressTracker(INVENTORIES, artifact_hash="h").get_progress()["sets"][0]["total_found"] == 0
+
     def test_a_kit_takes_its_parts_until_it_has_enough(self, tmp_path, no_saved_progress):
         profile = _profile(tmp_path, {"program": PROGRAM, "set_inventories": INVENTORIES, "profile_type": "set"})
         tracker = SetProgressTracker(INVENTORIES, artifact_hash="h")

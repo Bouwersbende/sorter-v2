@@ -903,3 +903,13 @@ def getSetProgress() -> SetProgressResponse:
     return SetProgressResponse(is_set_based=True, progress=tracker.get_progress())
 
 
+@app.post("/api/set-progress/reset", response_model=SetProgressResponse)
+def resetSetProgress() -> SetProgressResponse:
+    tracker = getattr(shared_state.gc_ref, 'set_progress_tracker', None) if shared_state.gc_ref else None
+    if tracker is None:
+        raise HTTPException(status_code=409, detail="The active sorting profile has no set progress to reset.")
+    tracker.reset()
+    getSetProgressSyncWorker().notify()
+    return SetProgressResponse(is_set_based=True, progress=tracker.get_progress())
+
+
