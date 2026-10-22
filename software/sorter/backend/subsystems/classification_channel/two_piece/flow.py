@@ -433,22 +433,19 @@ class TwoPieceClassificationChannel(Rev01BaseState):
     # ------------------------------------------------------- loose-piece safety
 
     def _holdBucket(self, reason: str, cycles: int = _BUCKET_HOLD_EJECTS) -> None:
-        """Route everything to the bottom bucket for the next few ejects.
+        """Hold normal rotations and sweep the channel to physical discard.
 
         A multi-drop's pieces touch, so the detector merges and re-ids them and we
         routinely lose one mid-channel. The piece is still on the platter and will
-        drop off the exit on some later turn; with a layer door closed for whatever
-        piece distribution is aiming at, it lands in that customer bin. We cannot
-        see it any more, so we cannot time it — instead nothing claims a bin until
-        it has had a few cycles to fall.
+        drop off the exit on some later turn. Stop normal rotations, aim discard,
+        and sweep the channel before returning to sorted routing.
         """
         was = self._bucket_hold_cycles
         self._bucket_hold_cycles = max(was, int(cycles))
         self.shared.bucket_passthrough_hold = True
         if was <= 0:
             self.logger.warning(
-                f"{LOG_TAG} {reason} — holding every layer door open for the next "
-                f"{self._bucket_hold_cycles} ejects so it cannot land in a sorted bin"
+                f"{LOG_TAG} {reason} — holding normal rotations for physical discard sweep"
             )
 
     def _releaseBucket(self, reason: str) -> None:
@@ -472,38 +469,13 @@ class TwoPieceClassificationChannel(Rev01BaseState):
         """Forced recovery for a wedged channel: rotate forward (occupancy-checked,
         blocking) until perception sees the channel empty or the budget runs out.
 
-        The sweep opens every layer door first (``clearChannelByAdvancing``), so
-        the whole channel — the piece the chute was aimed for plus anything else
-        riding the platter — goes to the bottom bucket. Nothing here has been
-        routed piece-by-piece, and letting an unrouted mixture drop into a
-        customer's sorted bin is worse than losing it to the bucket. A placed
-        head whose chute is already aimed is still committed to distribution
-        first (so distribution doesn't wedge waiting for a drop that a forced
-        rotation already performed), but its bin is cleared so the record says
-        where it actually went. The rest have their in-flight objects abandoned,
-        and anything still in distribution's slot is withdrawn."""
+        The sweep aims at the physical discard bin before rotating. If discard
+        cannot be aimed, it leaves the channel stationary for operator recovery.
+        A placed head is committed only after the sweep actually rotates, and
+        its recorded destination is the physical discard bin."""
+        if self.shared.chute_move_in_progress:
+            return ChannelClearResult(False, True, 0.0, "chute_busy")
         placed = self._pendingPlacedPiece()
-        if placed is not None and self._headReady(placed):
-            obj = placed.known_object
-            if obj is not None and obj.destination_bin is not None:
-                self.logger.warning(
-                    f"{LOG_TAG} stall auto-clear: placed head track={placed.track_id} was aimed at "
-                    f"bin {obj.destination_bin}, but the sweep runs with the doors open — "
-                    f"recording it as a bucket passthrough"
-                )
-                obj.destination_bin = None
-                obj.updated_at = time.time()
-            notePieceProblem(
-                obj,
-                "swept",
-                "The classification channel stopped making progress, so the machine turned it "
-                "with every door open to clear it; this piece went to the bucket, not its bin.",
-            )
-            self._commitToDistribution(placed)
-            self.logger.info(
-                f"{LOG_TAG} stall auto-clear: committed placed head "
-                f"track={placed.track_id} to distribution"
-            )
         result = clearChannelByAdvancing(
             self.gc,
             self.irl,
@@ -511,6 +483,22 @@ class TwoPieceClassificationChannel(Rev01BaseState):
             max_output_deg=max_output_deg,
             label=LOG_TAG,
         )
+        if placed is not None and self._headReady(placed) and result.output_deg_moved > 0:
+            obj = placed.known_object
+            if obj is not None:
+                obj.destination_bin = getattr(result, "destination_bin", None)
+                obj.updated_at = time.time()
+                notePieceProblem(
+                    obj,
+                    "swept",
+                    "The classification channel stopped making progress; this piece was "
+                    "swept into the physical discard bin.",
+                )
+            self._commitToDistribution(placed)
+            self.logger.info(
+                f"{LOG_TAG} stall auto-clear: committed placed head "
+                f"track={placed.track_id} to discard bin {result.destination_bin}"
+            )
         if result.cleared:
             for tp in self._pieces.values():
                 if tp.ejected:
@@ -519,7 +507,7 @@ class TwoPieceClassificationChannel(Rev01BaseState):
                     tp.known_object,
                     "swept",
                     "The classification channel stopped making progress, so the machine turned "
-                    "it with every door open to clear it; this piece went to the bucket.",
+                    "it toward the physical discard bin to clear it.",
                 )
                 try:
                     tp.worker.abandonInFlightObject(
@@ -527,9 +515,7 @@ class TwoPieceClassificationChannel(Rev01BaseState):
                     )
                 except Exception:
                     pass
-            # A placed piece that was not committed above just fell wherever the
-            # chute pointed. Leaving it in the slot kept distribution waiting for
-            # its drop forever, and every later stall dumped the channel again.
+            # A placed piece that was not committed above has left the channel.
             if self.transport.clearPieceForDistribution():
                 self.logger.warning(
                     f"{LOG_TAG} stall auto-clear: withdrew the uncommitted placed piece from distribution"
@@ -541,8 +527,7 @@ class TwoPieceClassificationChannel(Rev01BaseState):
             self._multi_drop_streak = 0
             self._multi_drop_last_ts = -1.0
             self._cycles.drop()
-            # The sweep ran with every door open and emptied the channel, so no
-            # loose piece is left to protect the bins from.
+            # The sweep emptied the channel; no loose piece remains.
             self._releaseBucket("stall auto-clear emptied the channel")
             self._enterPhase(_Phase.WAITING)
         return result
@@ -589,6 +574,29 @@ class TwoPieceClassificationChannel(Rev01BaseState):
         # Classification results arrive on background threads — apply them every
         # tick regardless of phase.
         self._applyResults(now)
+
+        # A lost multi-drop sibling can fall on the next turn even when the
+        # tracked head was already aimed at a normal bin. Do not start another
+        # normal rotation: aim the physical discard bin and clear the channel.
+        if self._bucket_hold_cycles > 0:
+            self.setClassificationReady(False, "loose piece needs discard sweep")
+            if not stopped or self.shared.chute_move_in_progress:
+                return
+            result = self.attemptStallAutoClear(max_output_deg=720.0)
+            if not result.cleared:
+                self.logger.warning(
+                    f"{LOG_TAG} loose-piece discard sweep held the channel ({result.reason})"
+                )
+                if result.reason == "discard_unavailable":
+                    import incidents
+
+                    incidents.report(
+                        self.gc,
+                        "distribution_no_bin_available",
+                        subject="physical_discard",
+                        detail="The classification channel cannot clear until the physical discard bin is available.",
+                    )
+            return
 
         if self._phase == _Phase.WAITING:
             if stopped:

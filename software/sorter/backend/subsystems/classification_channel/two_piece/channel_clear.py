@@ -22,6 +22,7 @@ class ChannelClearResult:
     occupied_at_start: bool
     output_deg_moved: float
     reason: str
+    destination_bin: tuple[int, int, int] | None = None
 
 
 def _carouselStepper(irl: Any) -> Any:
@@ -57,51 +58,105 @@ def channelOccupied(gc: Any) -> Optional[bool]:
     return None
 
 
-def openAllLayerDoors(gc: Any, irl: Any, label: str = LOG_TAG, settle_timeout_s: float = 2.0) -> None:
-    """Open every layer door so a forced sweep drops the channel's contents into
-    the bottom bucket instead of whichever bin the chute happens to point at.
+def aimPhysicalDiscard(gc: Any, irl: Any, label: str = LOG_TAG, settle_timeout_s: float = 2.0) -> tuple[int, int, int] | None:
+    """Aim and set doors for the assigned physical discard bin before sweeping.
 
-    Nothing that comes off the channel this way has been routed: it is the piece
-    distribution was aiming for plus anything else still riding the platter (a
-    multi-drop clump, a stray, a piece whose track was lost). A closed layer door
-    would catch that mixture in a customer's sorted bin, so every door opens
-    first and the whole sweep goes to the bucket.
-
-    The doors are re-commanded unconditionally — shadow state is never trusted
-    here, exactly as ``Positioning._selectDoor`` does before a dispense. A door
-    still moving refuses a new command, so each is commanded once it has
-    stopped, and we wait for the flaps to stop before the caller starts rotating.
+    Failure leaves the channel stationary. Never sweep into the bucket or a
+    previously selected customer's bin when the discard route is unavailable.
     """
-    if getattr(gc, "disable_servos", False):
-        return
+    from sorting_profile import MISC_CATEGORY
+    from subsystems.distribution.chute import BinAddress
+    from bin_contents import get_current_bin_piece_counts
+
+    chute = getattr(irl, "chute", None)
+    layout = getattr(irl, "distribution_layout", None)
+    if chute is None or layout is None or not getattr(chute, "homed", False):
+        gc.logger.warning(f"{label} channel clear: physical discard chute is not homed")
+        return None
+    if getattr(gc, "disable_chute", False) or getattr(gc, "disable_servos", False):
+        gc.logger.warning(f"{label} channel clear: chute or servos disabled")
+        return None
+    try:
+        counts = get_current_bin_piece_counts()
+    except Exception as exc:
+        gc.logger.warning(f"{label} channel clear: cannot read discard capacity: {exc}")
+        return None
+    selected = None
+    for layer_index, layer in enumerate(layout.layers):
+        if not getattr(layer, "enabled", True):
+            continue
+        for section_index, section in enumerate(layer.sections):
+            if not getattr(section, "enabled", True):
+                continue
+            for bin_index, bin_ in enumerate(section.bins):
+                address = BinAddress(layer_index, section_index, bin_index)
+                limit = getattr(layer, "max_pieces_per_bin", None)
+                if (
+                    MISC_CATEGORY in bin_.category_ids
+                    and (limit is None or counts.get((layer_index, section_index, bin_index), 0) < limit)
+                    and chute.isBinReachable(address)
+                ):
+                    selected = address
+                    break
+            if selected is not None:
+                break
+        if selected is not None:
+            break
+    if selected is None:
+        gc.logger.warning(f"{label} channel clear: no usable physical discard bin")
+        return None
+
     servos = list(getattr(irl, "servos", []) or [])
-    if not servos:
-        return
+    if selected.layer_index >= len(servos):
+        gc.logger.warning(f"{label} channel clear: discard layer has no servo")
+        return None
     deadline = time.monotonic() + max(0.0, settle_timeout_s)
-    opened: list[int] = []
     for i, servo in enumerate(servos):
         try:
             while not servo.stopped and time.monotonic() < deadline:
                 time.sleep(0.02)
-            if hasattr(servo, "apply_open_speed"):
-                servo.apply_open_speed()
-            if servo.open() is False:
-                gc.logger.warning(f"{label} channel clear: layer {i} door refused to open")
-                continue
-            opened.append(i)
+            if not servo.stopped or not getattr(servo, "available", True):
+                gc.logger.warning(f"{label} channel clear: layer {i} servo unavailable")
+                return None
+            if i == selected.layer_index:
+                if hasattr(servo, "apply_close_speed"):
+                    servo.apply_close_speed()
+                accepted = servo.close()
+            else:
+                if hasattr(servo, "apply_open_speed"):
+                    servo.apply_open_speed()
+                accepted = servo.open()
+            if accepted is False:
+                gc.logger.warning(f"{label} channel clear: layer {i} door refused command")
+                return None
         except Exception as exc:
-            gc.logger.warning(f"{label} channel clear: could not open layer {i} door: {exc}")
-    gc.logger.info(f"{label} channel clear: opened layer doors {opened} — sweep goes to the bucket")
+            gc.logger.warning(f"{label} channel clear: layer {i} door failed: {exc}")
+            return None
     while time.monotonic() < deadline:
         try:
             if all(bool(getattr(servo, "stopped", True)) for servo in servos):
-                return
+                break
         except Exception:
-            return
+            return None
         time.sleep(0.02)
-    gc.logger.warning(
-        f"{label} channel clear: layer doors still moving after {settle_timeout_s:.1f}s — sweeping anyway"
-    )
+    if not all(bool(getattr(servo, "stopped", False)) for servo in servos):
+        gc.logger.warning(f"{label} channel clear: layer doors did not settle")
+        return None
+    try:
+        while not chute.stepper.stopped and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not chute.stepper.stopped:
+            gc.logger.warning(f"{label} channel clear: chute did not settle")
+            return None
+        angle = chute.getAngleForBin(selected)
+        if angle is None or chute.moveToAngleBlocking(angle, timeout_buffer_ms=1500) is None:
+            gc.logger.warning(f"{label} channel clear: chute could not aim at physical discard")
+            return None
+    except Exception as exc:
+        gc.logger.warning(f"{label} channel clear: discard aim failed: {exc}")
+        return None
+    gc.logger.info(f"{label} channel clear: aimed at discard bin {selected}")
+    return (selected.layer_index, selected.section_index, selected.bin_index)
 
 
 def _advanceOneStep(stepper: Any, step_microsteps: int, speed_usteps_per_s: int) -> bool:
@@ -158,7 +213,9 @@ def clearChannelByAdvancing(
         C4_TRAVEL_SIGN * abs(step_output_deg)
     )
 
-    openAllLayerDoors(gc, irl, label)
+    destination_bin = aimPhysicalDiscard(gc, irl, label)
+    if destination_bin is None:
+        return ChannelClearResult(False, bool(occupied), 0.0, "discard_unavailable")
 
     if occupied is None:
         gc.logger.info(
@@ -175,19 +232,19 @@ def clearChannelByAdvancing(
     while moved_output_deg < abs(max_output_deg):
         if not _advanceOneStep(stepper, step_microsteps, int(speed_usteps_per_s)):
             gc.logger.warning(f"{label} channel clear: advance move not acknowledged — aborting")
-            return ChannelClearResult(False, True, moved_output_deg, "move_failed")
+            return ChannelClearResult(False, True, moved_output_deg, "move_failed", destination_bin)
         moved_output_deg += abs(step_output_deg)
         occupied = channelOccupied(gc)
         if occupied is False:
             gc.logger.info(
                 f"{label} channel clear: channel empty after advancing {moved_output_deg:.0f}°"
             )
-            return ChannelClearResult(True, True, moved_output_deg, "cleared")
+            return ChannelClearResult(True, True, moved_output_deg, "cleared", destination_bin)
 
     cleared = channelOccupied(gc) is False
     gc.logger.info(
         f"{label} channel clear: advanced full budget {moved_output_deg:.0f}° (cleared={cleared})"
     )
     return ChannelClearResult(
-        cleared, True, moved_output_deg, "cleared" if cleared else "budget_exhausted"
+        cleared, True, moved_output_deg, "cleared" if cleared else "budget_exhausted", destination_bin
     )

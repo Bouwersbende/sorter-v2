@@ -374,9 +374,13 @@ def clearPiecesFromChannel(
     # both agree on direction and on when the channel is actually empty.
     from .channel_clear import clearChannelByAdvancing
 
-    clearChannelByAdvancing(
+    result = clearChannelByAdvancing(
         gc, irl, irl_config, label="C4 rev01 spoke home pre-purge"
     )
+    if not result.cleared:
+        raise RuntimeError(
+            f"Cannot clear classification channel into physical discard ({result.reason})"
+        )
 
 
 def maybeRunSpokeHome(

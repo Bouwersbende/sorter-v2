@@ -723,6 +723,15 @@ def main() -> None:
                     gc.logger.warning(f"Failed to open servo: {e}. Continuing without initialization.")
             _checkServoBusHealth(gc, irl)
 
+        # The classification-channel pre-home purge can drop pieces. Home the
+        # chute first so that purge can aim at the physical discard bin.
+        chute_homed_before_purge = False
+        if not _noPowerModeActive(gc) and not gc.disable_chute:
+            gc.logger.info("Homing chute before classification-channel purge...")
+            if not irl.chute.home():
+                raise RuntimeError("Chute homing failed before classification-channel purge")
+            chute_homed_before_purge = True
+
         if not _noPowerModeActive(gc):
             from subsystems.classification_channel.two_piece.spoke_home import (
                 maybeRunSpokeHome,
@@ -748,7 +757,7 @@ def main() -> None:
         )
 
         chute = getattr(next_controller.coordinator.distribution, "chute", None) if hasattr(next_controller, "coordinator") else None
-        if chute is not None and not _noPowerModeActive(gc) and not gc.disable_chute:
+        if chute is not None and not _noPowerModeActive(gc) and not gc.disable_chute and not chute_homed_before_purge:
             gc.logger.info("Homing chute...")
             try:
                 if chute.home():

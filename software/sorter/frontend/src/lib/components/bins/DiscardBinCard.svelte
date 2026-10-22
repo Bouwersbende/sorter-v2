@@ -6,19 +6,18 @@
 	let { assignedBin }: { assignedBin?: BinInfo | null } = $props();
 </script>
 
-<!-- The bottom bucket remains the fallback for pieces that cannot use a bin. -->
+<!-- Discard requires an assigned physical bin; pieces are held if it is unavailable. -->
 <Panel title="Discard bin">
-	{#snippet actions()}<Badge>{assignedBin ? `Bin ${assignedBin.global_index + 1}` : 'Bucket'}</Badge>{/snippet}
+	{#snippet actions()}<Badge>{assignedBin ? `Bin ${assignedBin.global_index + 1}` : 'Unassigned'}</Badge>{/snippet}
 	{#if assignedBin}
 		<p class="text-sm text-ink-muted">
-			Unrecognized pieces and categories without an available bin route to bin
-			{assignedBin.global_index + 1}. Oversized pieces, loose-piece recovery, and channel-clearing
-			sweeps still use the bottom bucket.
+			Unrecognized pieces and recovery sweeps route to bin {assignedBin.global_index + 1}.
+			Pieces that exceed its size limit are held for removal.
 		</p>
 	{:else}
 		<p class="text-sm text-ink-muted">
-			Unrecognized pieces fall into the bottom bucket. Assign “Discard / unknown” to a physical
-			bin to collect them there; oversized pieces still use the bottom bucket.
+			Assign “Discard / unknown” to a physical bin before sorting. Pieces are held when
+			no discard bin is available.
 		</p>
 	{/if}
 </Panel>
