@@ -16,7 +16,7 @@ def inspect_port(port: str) -> None:
     print(f"{port}:")
     bus = MCUBus(port)
     try:
-        # Pico USB boards use address zero. PING and GET_VERSION do not
+        # Pico USB boards use address zero. PING and GET_VERSION do notsdfsdfd
         # reinitialize the firmware or change any motor outputs.
         if not bus.scan_devices(min_address=0, max_address=0):
             print("  SorterInterface did not answer PING")
