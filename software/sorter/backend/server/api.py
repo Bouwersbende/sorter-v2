@@ -144,6 +144,7 @@ from server.routers.runtimes import router as runtimes_router
 from server.routers.chute_stress import router as chute_stress_router
 from server.routers.power_stress import router as power_stress_router
 from server.routers.recording import router as recording_router
+from server.routers.machine_investigation import router as machine_investigation_router
 from server.routers.tuning import router as tuning_router
 from server.routers.telemetry import router as telemetry_router
 from server.routers.tailscale import keep_installed as keep_tailscale_installed, router as tailscale_router
@@ -184,6 +185,7 @@ app.include_router(runtimes_router)
 app.include_router(chute_stress_router)
 app.include_router(power_stress_router)
 app.include_router(recording_router)
+app.include_router(machine_investigation_router)
 app.include_router(tuning_router)
 app.include_router(telemetry_router)
 app.include_router(tailscale_router)
@@ -454,8 +456,9 @@ def getSortingProfileMetadata() -> SortingProfileMetadataResponse:
         updated_at=data.get("updated_at", ""),
         default_category_id=data.get("default_category_id", "misc"),
         categories={
-            k: SortingProfileCategoryMeta(**v)
+            k: SortingProfileCategoryMeta(**{**v, "name": v.get("name") or v.get("label") or k})
             for k, v in data.get("categories", {}).items()
+            if isinstance(v, dict)
         },
         category_order=[str(item) for item in data.get("category_order") or []],
         rules=data.get("rules", []),
@@ -892,6 +895,12 @@ def getRuntimeStatsRecord(record_id: str) -> RuntimeStatsResponse:
 class SetProgressResponse(BaseModel):
     is_set_based: bool
     progress: Dict[str, Any] | None = None
+    # What an action did, in a sentence, for the page to show.
+    message: str | None = None
+
+
+def _set_progress_tracker():
+    return getattr(shared_state.gc_ref, 'set_progress_tracker', None) if shared_state.gc_ref else None
 
 
 @app.get("/api/set-progress", response_model=SetProgressResponse)
@@ -900,5 +909,241 @@ def getSetProgress() -> SetProgressResponse:
     if tracker is None:
         return SetProgressResponse(is_set_based=False)
     return SetProgressResponse(is_set_based=True, progress=tracker.get_progress())
+
+
+class SetProgressByHand(BaseModel):
+    set_id: str
+    part_num: str
+    color_id: str
+    # Pieces found (positive) or taken back (negative).
+    delta: int
+    # "bins": moved from a bin that is not a set's own; "elsewhere": found anywhere else.
+    source: str = "elsewhere"
+
+
+@app.post("/api/set-progress/by-hand", response_model=SetProgressResponse)
+def countSetProgressByHand(payload: SetProgressByHand) -> SetProgressResponse:
+    tracker = getattr(shared_state.gc_ref, 'set_progress_tracker', None) if shared_state.gc_ref else None
+    if tracker is None:
+        raise HTTPException(status_code=409, detail="The active sorting profile has no set progress.")
+    try:
+        tracker.count_by_hand(payload.set_id, payload.part_num, payload.color_id, payload.delta, payload.source)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    getSetProgressSyncWorker().notify()
+    return SetProgressResponse(is_set_based=True, progress=tracker.get_progress())
+
+
+@app.post("/api/set-progress/reset", response_model=SetProgressResponse)
+def resetSetProgress() -> SetProgressResponse:
+    """Start a new run: save the current one to its file, set every count to
+    zero, and empty every bin (their assignments stay). Emptying the bins
+    alone leaves set progress as it is."""
+    tracker = _set_progress_tracker()
+    if tracker is None:
+        raise HTTPException(status_code=409, detail="The active sorting profile has no set progress to reset.")
+    saved = tracker.start_new_run()
+    getSetProgressSyncWorker().notify()
+    parts = [f'Saved "{saved["name"]}" and reset set progress to zero.' if saved else "Set progress reset to zero."]
+    try:
+        from server.routers.bins import clear_bin_contents
+
+        clear_bin_contents(scope="all")
+        parts.append("Every bin is empty now.")
+    except Exception as exc:
+        parts.append(f"Emptying the bins failed ({exc}); empty them on the Bins page.")
+    return SetProgressResponse(is_set_based=True, progress=tracker.get_progress(), message=" ".join(parts))
+
+
+@app.post("/api/set-progress/empty-other-bins")
+def emptyOtherBins(dry_run: bool = False) -> Dict[str, Any]:
+    """Empty the bins that are not a set's own (Overig, Discard), to run what
+    was in them through the machine again. Set progress stays; the Sets page
+    stops listing those pieces to move. `dry_run` only says which bins."""
+    from server.routers import bins as bins_router
+
+    tracker = _set_progress_tracker()
+    if tracker is None:
+        raise HTTPException(status_code=409, detail="The active sorting profile has no set progress.")
+    targets = bins_router.other_bins(tracker.set_ids())
+    counts = {
+        (b.get("layer_index"), b.get("section_index"), b.get("bin_index")): int(b.get("piece_count") or 0)
+        for b in bins_router.get_bin_contents().get("bins") or []
+    }
+    for target in targets:
+        target["piece_count"] = counts.get(
+            (target["layer_index"], target["section_index"], target["bin_index"]), 0
+        )
+    if not targets:
+        raise HTTPException(status_code=409, detail="Every bin with a category is a set's own: there is no other bin to empty.")
+    if dry_run:
+        return {"bins": targets}
+    for target in targets:
+        bins_router.clear_bin_contents(
+            scope="bin",
+            layer_index=target["layer_index"],
+            section_index=target["section_index"],
+            bin_index=target["bin_index"],
+        )
+    getSetProgressSyncWorker().notify()
+    pieces = sum(t["piece_count"] for t in targets)
+    return {
+        "bins": targets,
+        "progress": tracker.get_progress(),
+        "message": f"Emptied {len(targets)} bin{'s' if len(targets) != 1 else ''} ({pieces} pieces). Run them through the machine again; set progress stays as it is.",
+    }
+
+
+# Saved runs: the counts of one pass of sets through the machine, kept as a
+# file each (set_progress_saves.py) so a run can be loaded again later.
+
+
+class SetProgressSaveName(BaseModel):
+    name: str | None = None
+
+
+def _set_ids(save: Dict[str, Any]) -> set[str]:
+    return {
+        str(s.get("id"))
+        for s in (save.get("summary") or {}).get("sets", [])
+        if isinstance(s, dict)
+    }
+
+
+@app.get("/api/set-progress/saves")
+def listSetProgressSaves() -> Dict[str, Any]:
+    import set_progress_saves
+
+    tracker = _set_progress_tracker()
+    profile_sets = {s["id"] for s in tracker.get_progress()["sets"]} if tracker is not None else set()
+    saves = [
+        save | {"loadable": bool(profile_sets) and bool(_set_ids(save) & profile_sets)}
+        for save in set_progress_saves.list_saves()
+    ]
+    return {
+        "saves": saves,
+        "active_save_id": tracker.active_save_id if tracker is not None else None,
+        "folder": str(set_progress_saves.saves_dir()),
+    }
+
+
+@app.post("/api/set-progress/saves", response_model=SetProgressResponse)
+def saveSetProgressRun(payload: SetProgressSaveName) -> SetProgressResponse:
+    tracker = _set_progress_tracker()
+    if tracker is None:
+        raise HTTPException(status_code=409, detail="The active sorting profile has no set progress to save.")
+    try:
+        saved = tracker.save_run(payload.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Writing the save failed: {exc}")
+    return SetProgressResponse(
+        is_set_based=True, progress=tracker.get_progress(), message=f'Saved as "{saved["name"]}".'
+    )
+
+
+@app.post("/api/set-progress/saves/{save_id}/load", response_model=SetProgressResponse)
+def loadSetProgressRun(save_id: str) -> SetProgressResponse:
+    tracker = _set_progress_tracker()
+    if tracker is None:
+        raise HTTPException(status_code=409, detail="The active sorting profile has no set progress.")
+    try:
+        loaded, left = tracker.switch_to(save_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That save is gone.")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    getSetProgressSyncWorker().notify()
+    message = f'Loaded "{loaded["name"]}".'
+    if left is not None:
+        message = f'Saved "{left["name"]}", then loaded "{loaded["name"]}".'
+    return SetProgressResponse(is_set_based=True, progress=tracker.get_progress(), message=message)
+
+
+@app.get("/api/set-progress/saves/{save_id}/file")
+def downloadSetProgressRun(save_id: str) -> Response:
+    """The save file itself, to keep a copy off the machine and import it later."""
+    import set_progress_saves
+
+    try:
+        data = set_progress_saves.get(save_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That save is gone.")
+    return Response(
+        content=json.dumps(data, indent=1, sort_keys=True),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{set_progress_saves.file_name(data)}"'},
+    )
+
+
+@app.post("/api/set-progress/saves/import", response_model=SetProgressResponse)
+async def importSetProgressRun(request: Request) -> SetProgressResponse:
+    """Add a save file (the JSON as the body), then load it when its sets are
+    in the active profile, saving the run loaded now first."""
+    import set_progress_saves
+
+    body = await request.body()
+    if len(body) > set_progress_saves.IMPORT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="That file is too large to be a set progress save.")
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="That file is not JSON, so not a set progress save.")
+    try:
+        imported = await run_in_threadpool(set_progress_saves.import_save, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Writing the save failed: {exc}")
+
+    tracker = _set_progress_tracker()
+    if tracker is None:
+        return SetProgressResponse(
+            is_set_based=False,
+            message=f'Imported "{imported["name"]}". Switch to a sorting profile with its sets to load it.',
+        )
+    try:
+        _loaded, left = await run_in_threadpool(tracker.switch_to, imported["id"])
+    except ValueError as exc:
+        return SetProgressResponse(
+            is_set_based=True,
+            progress=tracker.get_progress(),
+            message=f'Imported "{imported["name"]}" without loading it: {exc}',
+        )
+    getSetProgressSyncWorker().notify()
+    message = f'Imported and loaded "{imported["name"]}".'
+    if left is not None:
+        message = f'Saved "{left["name"]}", then imported and loaded "{imported["name"]}".'
+    return SetProgressResponse(is_set_based=True, progress=tracker.get_progress(), message=message)
+
+
+@app.patch("/api/set-progress/saves/{save_id}")
+def renameSetProgressRun(save_id: str, payload: SetProgressSaveName) -> Dict[str, Any]:
+    import set_progress_saves
+
+    try:
+        return set_progress_saves.rename(save_id, payload.name or "")
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That save is gone.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/set-progress/saves/{save_id}")
+def deleteSetProgressRun(save_id: str) -> Dict[str, Any]:
+    import set_progress_saves
+
+    tracker = _set_progress_tracker()
+    if tracker is not None and tracker.active_save_id == save_id:
+        raise HTTPException(
+            status_code=409,
+            detail="This is the run that is loaded now. Load another run or reset set progress first.",
+        )
+    try:
+        set_progress_saves.delete(save_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That save is gone.")
+    return {"ok": True}
 
 

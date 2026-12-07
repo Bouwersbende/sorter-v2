@@ -214,6 +214,13 @@ def _startPerception(gc: GlobalConfig, irl_config, camera_service) -> None:
     except Exception as exc:
         gc.logger.warning(f"Failed to start control-data collector: {exc}")
 
+    try:
+        import training_export
+
+        training_export.start(camera_service=camera_service, run_id=gc.run_id, logger=gc.logger)
+    except Exception as exc:
+        gc.logger.warning(f"Failed to start C2/C3/C4 training-video export: {exc}")
+
 
 def runServer(gc: GlobalConfig) -> None:
     # Bind to loopback by default. Setting SORTER_API_HOST=0.0.0.0 (or a
@@ -459,6 +466,15 @@ def main() -> None:
     gc.lifetime_stats = LifetimeStatsTracker()
     setGlobalConfig(gc)
     setCommandQueue(server_to_main_queue)
+    # Set progress lives on gc so the Sets page works before homing; the
+    # coordinator rebuilds it from its own sorting profile once it starts.
+    try:
+        from coordinator import syncSetProgressTracker
+        from sorting_profile import mkSortingProfile
+
+        syncSetProgressTracker(gc, mkSortingProfile(gc))
+    except Exception as exc:
+        gc.logger.warning(f"Loading set progress at startup failed: {exc}")
     startup_total_start = time.time()
 
     irl_config = mkIRLConfig()
@@ -561,6 +577,16 @@ def main() -> None:
         pass
 
     camera_service.start()
+    try:
+        import machine_investigation
+
+        machine_investigation.start(
+            camera_service.get_capture_thread_for_role("classification_channel"),
+            gc.run_id,
+            gc.logger,
+        )
+    except Exception as exc:
+        gc.logger.warning(f"Failed to start machine investigation recording: {exc}")
     _startPerception(gc, irl_config, camera_service)
     # Mode-agnostic: the sample collector runs in every config, gated only by
     # its own enable toggle (persisted). Started after cameras so feeds exist.
@@ -697,7 +723,10 @@ def main() -> None:
             )
 
         if gc.disable_servos:
-            gc.logger.info("Servo control disabled via --disable servos")
+            gc.logger.info(
+                "Servo control disabled: fixed closed layer 1"
+                if gc.fixed_closed_single_layer else "Servo control disabled via --disable servos"
+            )
         else:
             shared_state.setHardwareStatus(homing_step="Opening servos...")
             gc.logger.info("Opening all layer servos...")
@@ -722,6 +751,15 @@ def main() -> None:
                 except Exception as e:
                     gc.logger.warning(f"Failed to open servo: {e}. Continuing without initialization.")
             _checkServoBusHealth(gc, irl)
+
+        # The classification-channel pre-home purge can drop pieces. Home the
+        # chute first so that purge can aim at the physical discard bin.
+        chute_homed_before_purge = False
+        if not _noPowerModeActive(gc) and not gc.disable_chute:
+            gc.logger.info("Homing chute before classification-channel purge...")
+            if not irl.chute.home():
+                raise RuntimeError("Chute homing failed before classification-channel purge")
+            chute_homed_before_purge = True
 
         if not _noPowerModeActive(gc):
             from subsystems.classification_channel.two_piece.spoke_home import (
@@ -748,7 +786,7 @@ def main() -> None:
         )
 
         chute = getattr(next_controller.coordinator.distribution, "chute", None) if hasattr(next_controller, "coordinator") else None
-        if chute is not None and not _noPowerModeActive(gc) and not gc.disable_chute:
+        if chute is not None and not _noPowerModeActive(gc) and not gc.disable_chute and not chute_homed_before_purge:
             gc.logger.info("Homing chute...")
             try:
                 if chute.home():
@@ -797,7 +835,10 @@ def main() -> None:
         setHardwareRuntimeIRL(irl)
 
         if gc.disable_servos:
-            gc.logger.info("Servo control disabled via --disable servos")
+            gc.logger.info(
+                "Servo control disabled: fixed closed layer 1"
+                if gc.fixed_closed_single_layer else "Servo control disabled via --disable servos"
+            )
         else:
             shared_state.setHardwareStatus(homing_step="Opening servos...")
             for servo in irl.servos:
@@ -847,6 +888,13 @@ def main() -> None:
             vision.stop()
         except Exception as exc:
             gc.logger.warning(f"Failed to stop vision during shutdown: {exc}")
+
+        try:
+            import machine_investigation
+
+            machine_investigation.stop()
+        except Exception as exc:
+            gc.logger.warning(f"Failed to stop machine investigation recording: {exc}")
 
         try:
             camera_service.stop()

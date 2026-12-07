@@ -318,6 +318,8 @@
 	items={[
 		{ href: '/', label: 'Dashboard' },
 		{ href: '/bins', label: 'Bins' },
+		{ href: '/dashboard/sets', label: 'Sets' },
+		{ href: '/machine-investigation', label: 'Machine investigation' },
 		{ href: '/3d', label: '3D' },
 		{ href: '/profiles', label: 'Profiles' },
 		{

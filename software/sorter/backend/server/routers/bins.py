@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import csv
+import functools
 import io
 import json
 import os
@@ -53,6 +54,62 @@ from subsystems.distribution.chute import BinAddress
 from toml_config import getBinAssignmentConfig, setBinAssignmentConfig
 
 router = APIRouter()
+
+
+def _settle_moved_pieces() -> None:
+    """After bins were emptied: pieces marked as moved out of the bins that are
+    not a set's own are taken off those bins' records on the Sets page. Once
+    the records are gone, keep only as many marked moved as the bins still
+    hold of each part; the rest stay counted, as found by hand. Otherwise
+    they would hide pieces that land in the bins after the empty (a retry)."""
+    gc = shared_state.gc_ref
+    tracker = getattr(gc, "set_progress_tracker", None) if gc is not None else None
+    if tracker is None:
+        return
+    try:
+        set_ids = tracker.set_ids()
+        remaining: Counter[str] = Counter()
+        for bin_contents in get_bin_contents().get("bins") or []:
+            for item in bin_contents.get("items") or []:
+                part_id = item.get("part_id")
+                category_id = item.get("category_id")
+                if not part_id or (category_id and category_id in set_ids):
+                    continue
+                remaining[str(part_id)] += int(item.get("count") or 0)
+        tracker.settle_moved(dict(remaining))
+    except Exception as exc:
+        if gc is not None:
+            gc.logger.warning(f"Settling the moved set pieces after emptying bins failed: {exc}")
+
+
+def _settles_moved_pieces(clear):
+    @functools.wraps(clear)
+    def wrapper(*args, **kwargs):
+        result = clear(*args, **kwargs)
+        _settle_moved_pieces()
+        return result
+
+    return wrapper
+
+
+def other_bins(set_ids: set[str]) -> list[dict[str, Any]]:
+    """The bins with categories that are none of them a set's: Overig,
+    Discard. What is in them goes through the machine again to retry it."""
+    out = []
+    for layer_index, layer in enumerate(_current_bin_categories()):
+        for section_index, section in enumerate(layer):
+            for bin_index, category_ids in enumerate(section):
+                ids = [str(c) for c in category_ids or []]
+                if ids and not set(ids) & set_ids:
+                    out.append(
+                        {
+                            "layer_index": layer_index,
+                            "section_index": section_index,
+                            "bin_index": bin_index,
+                            "category_ids": ids,
+                        }
+                    )
+    return out
 
 
 def _clear_runtime_bin_contents(
@@ -338,6 +395,7 @@ def auto_assign_bins(*, overlap: bool, window_days: float = 7.0) -> dict[str, An
     }
 
 
+@_settles_moved_pieces
 def clear_bin_category_assignments(
     *,
     scope: str,
@@ -447,12 +505,6 @@ def assign_bin_categories(
         category_id = category_id.strip()
         if not category_id or category_id in cleaned:
             continue
-        # MISC is the virtual discard passthrough, never a physical bin.
-        if category_id == MISC_CATEGORY:
-            raise HTTPException(
-                status_code=400,
-                detail="Misc is the discard passthrough and cannot be assigned to a bin.",
-            )
         cleaned.append(category_id)
 
     # A category lives in exactly one bin. Drop these category_ids from every
@@ -481,6 +533,7 @@ def assign_bin_categories(
     }
 
 
+@_settles_moved_pieces
 def clear_bin_contents(
     *,
     scope: str,
@@ -552,9 +605,9 @@ def get_bins_layout() -> Dict[str, Any]:
     layout_config = getBinLayout()
     config = machine_toml.read()
     chute_cfg = _chute_settings_from_config(config)
-    first_bin_center = float(chute_cfg["first_bin_center"])
-    pillar_width_deg = float(chute_cfg["pillar_width_deg"])
-    usable_per_section = 60.0 - pillar_width_deg
+    first_section_offset_deg = float(chute_cfg["first_section_offset_deg"])
+    usable_per_section = float(chute_cfg["section_width_deg"])
+    section_pitch_deg = float(chute_cfg["section_pitch_deg"])
 
     layers_out = []
     for layer_idx, layer in enumerate(layout_config.layers):
@@ -565,7 +618,7 @@ def get_bins_layout() -> Dict[str, Any]:
             num_bins = len(section_bins)
             bin_width = usable_per_section / num_bins if num_bins else 0
             for bin_idx, bin_size in enumerate(section_bins):
-                angle = first_bin_center + section_idx * 60 + bin_idx * bin_width
+                angle = first_section_offset_deg + section_idx * section_pitch_deg + (bin_idx + 0.5) * bin_width
                 bins_flat.append({
                     "section_index": section_idx,
                     "bin_index": bin_idx,

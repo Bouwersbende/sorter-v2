@@ -23,6 +23,8 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+import training_export
+
 from .arcs import (
     attributeBboxes,
     bboxArea,
@@ -30,8 +32,10 @@ from .arcs import (
     bboxInsideMask,
     bboxWithinAreaFraction,
     bboxWithinMaskExtent,
+    channelProgressPct,
     comForwardToPreciseEntryDeg,
     comInPreciseZone,
+    dropToExitDeg,
     exitComForwardDeg,
     exitComForwardToCenterDeg,
     forwardClearanceToExitDeg,
@@ -745,6 +749,54 @@ class InferenceWorker:
                     "infer_ms": infer_ms,
                     "conf_threshold": self._conf_threshold,
                 }
+                # Optional C2/C3/C4 training export (training_export/). It only
+                # queues this small dictionary; writing stays off this thread.
+                if training_export.wants_detections(ch_def.channel_id):
+                    drop_to_exit_deg = dropToExitDeg(ch_def)
+                    observed = {piece.bbox: piece for piece in pieces}
+                    training_export.offer_detection(
+                        ch_def.channel_id,
+                        {
+                            "t": float(frame.timestamp),
+                            "infer_ms": round(float(infer_ms), 3),
+                            "conf": float(self._conf_threshold) if self._conf_threshold is not None else None,
+                            "frame": [int(frame.bgr.shape[1]), int(frame.bgr.shape[0])],
+                            "crop": list(zones.crop_rect) if zones.crop_rect is not None else None,
+                            # The final on-channel pieces, leading first; a channel
+                            # without drop and exit arcs has no travel position.
+                            "pieces": [
+                                {
+                                    "b": [int(value) for value in bbox[:4]],
+                                    "track": track_id_by_bbox.get(bbox),
+                                    "zone": piece.zone_code if piece else None,
+                                    "along": (
+                                        channelProgressPct(piece.com_forward_to_exit_deg, drop_to_exit_deg)
+                                        if piece else None
+                                    ),
+                                }
+                                for bbox, piece in (
+                                    [(piece.bbox, piece) for piece in pieces]
+                                    + [(b, None) for b in bboxes if tuple(int(v) for v in b[:4]) not in observed]
+                                )
+                            ],
+                            "detections": [
+                                {
+                                    "b": [int(value) for value in detection.bbox[:4]],
+                                    "primary": bool(detection.in_primary),
+                                    "margin": bool(detection.in_margin),
+                                    "track": detection.sv_bt_track_id,
+                                }
+                                for detection in detections
+                            ],
+                            "merged": [
+                                {
+                                    "b": [int(value) for value in bbox[:4]],
+                                    "track": track_id_by_bbox.get(bbox),
+                                }
+                                for bbox in merged_multi
+                            ],
+                        },
+                    )
                 # On-demand: also infer on the WHOLE frame so the debug page can
                 # show what the model produces without the polygon crop. Persist
                 # the result (don't null it on cycles that skip it) so the debug

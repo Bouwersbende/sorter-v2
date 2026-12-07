@@ -590,6 +590,32 @@ def orderedPieceObservations(
     return out
 
 
+def dropToExitDeg(channel: ChannelDef) -> float | None:
+    """Travel (output degrees) from the middle of the drop arc to the entry edge
+    of the REAL exit, in the gap convention of ``orderedPieceObservations``.
+    None when the channel has no drop or no exit arc."""
+    exit_entry = _exitEntry(channel)
+    drop = _orderedCircularSections(channel.drop_sections)
+    if exit_entry is None or not drop:
+        return None
+    _exit_only, entry, reverse = exit_entry
+    middle = (float(drop[len(drop) // 2]) + 0.5) * SECTION_DEG
+    entry_angle = float(entry) * SECTION_DEG
+    gap = (middle - entry_angle) % 360.0 if reverse else (entry_angle - middle) % 360.0
+    return gap or None
+
+
+def channelProgressPct(com_forward_to_exit_deg: float, drop_to_exit_deg: float | None) -> float | None:
+    """Where a piece is along the channel: 0 at the middle of the drop arc, 100
+    where its centre reaches the real exit (``drop_to_exit_deg`` is
+    ``dropToExitDeg``). Below 0 is behind the drop arc, above 100 inside the
+    exit. Degrees rather than pixels, so it does not change with camera
+    resolution or how the channel sits in the image."""
+    if not drop_to_exit_deg:
+        return None
+    return 100.0 * (drop_to_exit_deg - float(com_forward_to_exit_deg)) / drop_to_exit_deg
+
+
 def attributeBboxes(
     bboxes: Iterable[Bbox], channel: ChannelDef
 ) -> tuple[bool, bool, bool, bool, int, list[tuple[int, int, int, int, Bbox]]]:

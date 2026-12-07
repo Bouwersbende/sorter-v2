@@ -113,7 +113,13 @@ sorter/backend/local_state.sqlite
 sorter/backend/local_state.sqlite-shm
 sorter/backend/local_state.sqlite-wal
 sorter/backend/piece_images/
+sorter/backend/machine_investigation/
+sorter/backend/channel_crops/
+sorter/backend/control_data/
 sorter/backend/.secret_seed
+
+# Local scratch projects (e.g. the Rust/CUDA collatz benchmark) — not part of the sorter
+sorter/backend/testing/
 
 # Model weight files (too large for git)
 *.pt
