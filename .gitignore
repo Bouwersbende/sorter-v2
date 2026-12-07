@@ -8,6 +8,7 @@ agents.local/
 # Machine-generated on the Pi (dev.sh --dump logs, sorting-profile storage). Never source.
 /software/logs/
 /software/mine/
+/software/sorter/backend/training_data_export/
 
 machine.toml
 

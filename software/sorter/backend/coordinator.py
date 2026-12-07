@@ -9,6 +9,61 @@ from piece_transport import ClassificationChannelTransport
 from subsystems.bus import TickBus
 
 
+def syncSetProgressTracker(gc: GlobalConfig, sorting_profile) -> None:
+    """Build gc.set_progress_tracker for the sorting profile (None when it has
+    no sets), saving the one it replaces. Runs at startup too, so set
+    progress can be viewed before the machine is homed."""
+    existing_tracker = getattr(gc, "set_progress_tracker", None)
+    if existing_tracker is not None:
+        existing_tracker.flush()
+
+    gc.set_progress_tracker = None
+    if sorting_profile.is_set_based and sorting_profile.set_inventories:
+        from set_progress import SetProgressTracker
+
+        gc.set_progress_tracker = SetProgressTracker(
+            sorting_profile.set_inventories,
+            sorting_profile.artifact_hash,
+        )
+        _nameSetParts(gc, gc.set_progress_tracker)
+    sorting_profile.setKitProgress(gc.set_progress_tracker)
+
+    try:
+        from server.set_progress_sync import getSetProgressSyncWorker
+
+        getSetProgressSyncWorker().notify()
+    except Exception:
+        pass
+
+
+def _nameSetParts(gc: GlobalConfig, tracker) -> None:
+    """Set inventories often carry part and color numbers only. Name them,
+    on a thread of its own, first from what the classifier called the
+    pieces this machine has sorted, then the rest from Hive's catalog when
+    a Hive is set up (one call per part the first time, cached on disk)."""
+    import threading
+
+    import hive_metadata
+    import piece_records
+
+    def lookup(part_num: str) -> str | None:
+        metadata = hive_metadata.getPieceMetadata(gc, part_num)
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        return name if isinstance(name, str) and name.strip() else None
+
+    def run() -> None:
+        try:
+            part_names, color_names = piece_records.knownNames()
+            tracker.fill_color_names(color_names)
+            tracker.fill_part_names(part_names.get, give_up_after=None)
+            if hive_metadata.getPrimaryHiveTarget() is not None:
+                tracker.fill_part_names(lookup)
+        except Exception as exc:
+            gc.logger.warning(f"Naming the set parts failed: {exc}")
+
+    threading.Thread(target=run, daemon=True, name="set-part-names").start()
+
+
 class Coordinator:
     def __init__(
         self,
@@ -65,26 +120,7 @@ class Coordinator:
         self.gc.runtime_stats.observeStateTransition("feeder", None, "feeding")
 
     def _sync_set_progress_tracker(self) -> None:
-        existing_tracker = getattr(self.gc, "set_progress_tracker", None)
-        if existing_tracker is not None:
-            existing_tracker.save()
-
-        self.gc.set_progress_tracker = None
-        if self.sorting_profile.is_set_based and self.sorting_profile.set_inventories:
-            from set_progress import SetProgressTracker
-
-            self.gc.set_progress_tracker = SetProgressTracker(
-                self.sorting_profile.set_inventories,
-                self.sorting_profile.artifact_hash,
-            )
-        self.sorting_profile.setKitProgress(self.gc.set_progress_tracker)
-
-        try:
-            from server.set_progress_sync import getSetProgressSyncWorker
-
-            getSetProgressSyncWorker().notify()
-        except Exception:
-            pass
+        syncSetProgressTracker(self.gc, self.sorting_profile)
 
     def reload_sorting_profile(self) -> None:
         self.sorting_profile.reload()

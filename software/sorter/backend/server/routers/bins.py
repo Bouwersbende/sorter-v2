@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import csv
+import functools
 import io
 import json
 import os
@@ -53,6 +54,62 @@ from subsystems.distribution.chute import BinAddress
 from toml_config import getBinAssignmentConfig, setBinAssignmentConfig
 
 router = APIRouter()
+
+
+def _settle_moved_pieces() -> None:
+    """After bins were emptied: pieces marked as moved out of the bins that are
+    not a set's own are taken off those bins' records on the Sets page. Once
+    the records are gone, keep only as many marked moved as the bins still
+    hold of each part; the rest stay counted, as found by hand. Otherwise
+    they would hide pieces that land in the bins after the empty (a retry)."""
+    gc = shared_state.gc_ref
+    tracker = getattr(gc, "set_progress_tracker", None) if gc is not None else None
+    if tracker is None:
+        return
+    try:
+        set_ids = tracker.set_ids()
+        remaining: Counter[str] = Counter()
+        for bin_contents in get_bin_contents().get("bins") or []:
+            for item in bin_contents.get("items") or []:
+                part_id = item.get("part_id")
+                category_id = item.get("category_id")
+                if not part_id or (category_id and category_id in set_ids):
+                    continue
+                remaining[str(part_id)] += int(item.get("count") or 0)
+        tracker.settle_moved(dict(remaining))
+    except Exception as exc:
+        if gc is not None:
+            gc.logger.warning(f"Settling the moved set pieces after emptying bins failed: {exc}")
+
+
+def _settles_moved_pieces(clear):
+    @functools.wraps(clear)
+    def wrapper(*args, **kwargs):
+        result = clear(*args, **kwargs)
+        _settle_moved_pieces()
+        return result
+
+    return wrapper
+
+
+def other_bins(set_ids: set[str]) -> list[dict[str, Any]]:
+    """The bins with categories that are none of them a set's: Overig,
+    Discard. What is in them goes through the machine again to retry it."""
+    out = []
+    for layer_index, layer in enumerate(_current_bin_categories()):
+        for section_index, section in enumerate(layer):
+            for bin_index, category_ids in enumerate(section):
+                ids = [str(c) for c in category_ids or []]
+                if ids and not set(ids) & set_ids:
+                    out.append(
+                        {
+                            "layer_index": layer_index,
+                            "section_index": section_index,
+                            "bin_index": bin_index,
+                            "category_ids": ids,
+                        }
+                    )
+    return out
 
 
 def _clear_runtime_bin_contents(
@@ -338,6 +395,7 @@ def auto_assign_bins(*, overlap: bool, window_days: float = 7.0) -> dict[str, An
     }
 
 
+@_settles_moved_pieces
 def clear_bin_category_assignments(
     *,
     scope: str,
@@ -475,6 +533,7 @@ def assign_bin_categories(
     }
 
 
+@_settles_moved_pieces
 def clear_bin_contents(
     *,
     scope: str,

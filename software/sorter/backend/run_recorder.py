@@ -91,7 +91,7 @@ class RunRecorder:
 
         tracker = getattr(self.gc, "set_progress_tracker", None)
         if tracker is not None:
-            tracker.save()
+            tracker.flush()
 
         if not hasattr(self.gc, "runtime_stats"):
             return

@@ -135,6 +135,20 @@ def record_event(kind: str, data: dict[str, Any], *, piece_uuid: str | None = No
                 "VALUES(?,?,?,?,?,?)", event,
             )
             conn.commit()
+        try:
+            import training_export
+
+            training_export.append_event(event[0], {
+                "type": "piece_event",
+                "run_id": event[0],
+                "piece_uuid": event[1],
+                "kind": event[2],
+                "at": event[3],
+                "mono": event[4],
+                "data": json.loads(event[5]),
+            })
+        except Exception as exc:
+            db.report_failure("training data event export", exc)
 
     db.defer(f"investigation {kind}", write)
 
@@ -518,6 +532,12 @@ def stop() -> None:
     recorder, _recorder = _recorder, None
     if recorder is not None:
         recorder.stop()
+    try:
+        import training_export
+
+        training_export.stop()
+    except Exception:
+        pass
 
 
 def status() -> dict[str, Any]:
@@ -528,6 +548,12 @@ def status() -> dict[str, Any]:
         row = conn.execute("SELECT COUNT(*) AS segments, COALESCE(SUM(bytes),0) AS bytes "
                            "FROM investigation_segments WHERE status != 'evicted'").fetchone()
         request_row = conn.execute("SELECT COALESCE(SUM(bytes),0) AS bytes FROM investigation_requests").fetchone()
+    try:
+        import training_export
+
+        training_export_directory = str(training_export.export_dir())
+    except Exception:
+        training_export_directory = None
     return {"recording": live,
             "camera_available": recorder is not None,
             "last_frame_at": recorder.last_frame_at if recorder else None,
@@ -541,7 +567,8 @@ def status() -> dict[str, Any]:
             "video_max_width": recorder.video_max_width if recorder else _VIDEO_MAX_WIDTH,
             "video_max_height": recorder.video_max_height if recorder else _VIDEO_MAX_HEIGHT,
             "video_jpeg_quality": recorder.video_jpeg_quality if recorder else _VIDEO_JPEG_QUALITY,
-            "directory": str(investigation_dir())}
+            "directory": str(investigation_dir()),
+            "training_export_directory": training_export_directory}
 
 
 def list_segments(limit: int = 100) -> list[dict[str, Any]]:

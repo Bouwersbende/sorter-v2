@@ -214,6 +214,13 @@ def _startPerception(gc: GlobalConfig, irl_config, camera_service) -> None:
     except Exception as exc:
         gc.logger.warning(f"Failed to start control-data collector: {exc}")
 
+    try:
+        import training_export
+
+        training_export.start(camera_service=camera_service, run_id=gc.run_id, logger=gc.logger)
+    except Exception as exc:
+        gc.logger.warning(f"Failed to start C2/C3/C4 training-video export: {exc}")
+
 
 def runServer(gc: GlobalConfig) -> None:
     # Bind to loopback by default. Setting SORTER_API_HOST=0.0.0.0 (or a
@@ -459,6 +466,15 @@ def main() -> None:
     gc.lifetime_stats = LifetimeStatsTracker()
     setGlobalConfig(gc)
     setCommandQueue(server_to_main_queue)
+    # Set progress lives on gc so the Sets page works before homing; the
+    # coordinator rebuilds it from its own sorting profile once it starts.
+    try:
+        from coordinator import syncSetProgressTracker
+        from sorting_profile import mkSortingProfile
+
+        syncSetProgressTracker(gc, mkSortingProfile(gc))
+    except Exception as exc:
+        gc.logger.warning(f"Loading set progress at startup failed: {exc}")
     startup_total_start = time.time()
 
     irl_config = mkIRLConfig()

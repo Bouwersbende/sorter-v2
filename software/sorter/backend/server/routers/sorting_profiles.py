@@ -371,6 +371,16 @@ def _list_local_profiles_light() -> list[dict[str, Any]]:
 def _reload_runtime_profile() -> bool:
     controller = shared_state.controller_ref
     if controller is None or not hasattr(controller, "reloadSortingProfile"):
+        # Not homed: still follow the new profile's set progress, so the
+        # Sets page shows the right sets.
+        if shared_state.gc_ref is not None:
+            try:
+                from coordinator import syncSetProgressTracker
+                from sorting_profile import mkSortingProfile
+
+                syncSetProgressTracker(shared_state.gc_ref, mkSortingProfile(shared_state.gc_ref))
+            except Exception as exc:
+                shared_state.gc_ref.logger.warning(f"Reloading set progress failed: {exc}")
         return False
     controller.reloadSortingProfile()
     try:

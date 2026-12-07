@@ -115,20 +115,30 @@ Brickognize keep their original quality.
 The page shows recording gaps and dropped frames rather than repeating a frame
 as if it were a new observation.
 
-All local evidence is under `sorter/backend/machine_investigation/` beside
-`local_state.sqlite` (or beside `LOCAL_STATE_DB_PATH` when that is set). The
-SQLite database contains frame offsets, piece events, and request metadata.
-The `requests/` directory contains the exact JPEGs submitted to Brickognize
-and its original response bodies. Neither authentication headers nor API keys
-are recorded. The stored response can include candidates the sorting pipeline
-later filtered out.
+The separate training export writes new C2, C3 and C4 recordings under
+`sorter/backend/training_data_export/runs/` beside `local_state.sqlite` (or
+beside `LOCAL_STATE_DB_PATH` when that is set): H.264 MP4 files, decoded with
+NVDEC and encoded with NVENC when available, with a data strip above every
+frame that holds each piece's position in percent, plus a `metadata.jsonl` per
+camera with every frame's capture time, detections and piece events. It pauses
+itself when memory runs low. It is off by default; set
+`SORTER_TRAINING_DATA_EXPORT=1` before starting the backend to record. All of
+its code is in `sorter/backend/training_export/`; see the `README.md` there
+for the format, the strip and the FFmpeg requirement.
 
-The recorder starts automatically with the full backend (`./dev.sh backend` or
-`./dev.sh`) and writes frames only while sorting is running. The defaults are
-8 GiB for video, 1 GiB for Brickognize request files, and 30 days of age
-retention. The local `.env` can set `SORTER_INVESTIGATION_MAX_GB=50` to keep
-up to 50 GiB of video across backend restarts. Override the video size,
-quality, or limits before starting the backend:
+The investigation page keeps its own indexed MJPEG segments and SQLite data
+under `sorter/backend/machine_investigation/`. Exact JPEGs submitted to
+Brickognize and original response bodies remain in its `requests/` directory.
+Neither authentication headers nor API keys are recorded. A stored response
+can include candidates the sorting pipeline later filtered out.
+
+Both recorders start automatically with the full backend (`./dev.sh backend`
+or `./dev.sh`) and write frames only while sorting is running. The investigation
+recorder defaults are 8 GiB for video, 1 GiB for Brickognize request files, and
+30 days of age retention. The training export is not automatically deleted.
+The local `.env` can set `SORTER_INVESTIGATION_MAX_GB=50` to keep up to 50 GiB
+of investigation video across backend restarts. Override the investigation
+video size, quality, or limits before starting the backend:
 
 ```bash
 SORTER_INVESTIGATION_MAX_GB=50 \
