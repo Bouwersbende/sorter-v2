@@ -1,7 +1,12 @@
 import { sortingProfileStore } from '$lib/stores/sortingProfile.svelte';
 import type { BinContentItem } from './types';
 
-export function previewUrl(item: Pick<BinContentItem, 'part_id' | 'brickognize_preview_url' | 'thumbnail' | 'top_image' | 'bottom_image'> | null): string | null {
+export function previewUrl(
+	item: Pick<
+		BinContentItem,
+		'part_id' | 'brickognize_preview_url' | 'thumbnail' | 'top_image' | 'bottom_image'
+	> | null
+): string | null {
 	if (!item) return null;
 	if (item.brickognize_preview_url) return item.brickognize_preview_url;
 	if (item.thumbnail) return `data:image/jpeg;base64,${item.thumbnail}`;
@@ -10,8 +15,18 @@ export function previewUrl(item: Pick<BinContentItem, 'part_id' | 'brickognize_p
 	return null;
 }
 
+// Brickognize's render of a BrickLink part in a BrickLink color: the same
+// picture the bins show for a classified piece. A part listed in any color
+// (color -1) has no single render.
+export function partImageUrl(partId: string, colorId: string | number): string | null {
+	if (String(colorId) === '-1') return null;
+	return `https://storage.googleapis.com/brickognize-static/thumbnails/v4.0/part/${encodeURIComponent(partId)}/${encodeURIComponent(String(colorId))}.webp`;
+}
+
 export function pieceTooltip(item: BinContentItem): string {
-	const label = item.part_id ? `${item.part_id}${item.color_name ? ` · ${item.color_name}` : ''}` : 'Unknown part';
+	const label = item.part_id
+		? `${item.part_id}${item.color_name ? ` · ${item.color_name}` : ''}`
+		: 'Unknown part';
 	const status = item.classification_status ? ` (${item.classification_status})` : '';
 	return `${label}${status}`;
 }

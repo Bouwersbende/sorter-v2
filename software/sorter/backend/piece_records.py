@@ -419,6 +419,28 @@ def foldIntoRollup(conn: sqlite3.Connection, record_ids: list[int]) -> None:
     )
 
 
+def knownNames() -> tuple[dict[str, str], dict[str, str]]:
+    """The part and color names the classifier (Brickognize) gave the pieces
+    this machine has seen: ({part_id: name}, {color_id: name}). Lets a screen
+    name a part by what it is without asking Hive."""
+    with _connection() as conn:
+        parts = {
+            str(row[0]): str(row[1])
+            for row in conn.execute(
+                "SELECT part_id, MAX(part_name) FROM piece_records "
+                "WHERE part_id IS NOT NULL AND part_name IS NOT NULL AND part_name != '' GROUP BY part_id"
+            )
+        }
+        colors = {
+            str(row[0]): str(row[1])
+            for row in conn.execute(
+                "SELECT color_id, MAX(color_name) FROM piece_records "
+                "WHERE color_id IS NOT NULL AND color_name IS NOT NULL AND color_name != '' GROUP BY color_id"
+            )
+        }
+    return parts, colors
+
+
 def getOverview() -> dict[str, Any]:
     with _connection() as conn:
         row = conn.execute(

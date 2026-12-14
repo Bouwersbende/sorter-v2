@@ -59,8 +59,43 @@ def _flat_lookup(part_to_category: dict[str, Any], part_id: str, color_id: str) 
     for part in (str(part_id), *base_part_ids(part_id)):
         for key in (f"{color_id}-{part}", f"{ANY_COLOR}-{part}"):
             if key in part_to_category:
-                return str(part_to_category[key])
+                value = part_to_category[key]
+                # Preview and bin auto-assignment cannot know live quota counts.
+                # Show the first destination instead of stringifying the list.
+                if isinstance(value, list):
+                    for tier in value:
+                        if isinstance(tier, dict) and isinstance(tier.get("category_id"), str):
+                            return tier["category_id"]
+                    return None
+                return str(value)
     return None
+
+
+def validatedQuotaTiers(key: str, value: list[Any]) -> list[tuple[str, int]]:
+    tiers: list[tuple[str, int]] = []
+    for tier in value:
+        if not isinstance(tier, dict):
+            raise ValueError(f"invalid quota tier for {key}")
+        category = tier.get("category_id")
+        limit = tier.get("max_count")
+        if (not isinstance(category, str) or not category
+                or type(limit) is not int or limit <= 0):
+            raise ValueError(f"invalid quota tier for {key}")
+        tiers.append((category, limit))
+    if not tiers:
+        raise ValueError(f"empty quota tiers for {key}")
+    return tiers
+
+
+def validateQuotaProfile(data: dict[str, Any]) -> None:
+    if isinstance(data.get("program"), dict):
+        return
+    part_map = data.get("part_to_category") or {}
+    if not isinstance(part_map, dict):
+        raise ValueError("part_to_category must be an object")
+    for key, value in part_map.items():
+        if isinstance(value, list):
+            validatedQuotaTiers(str(key), value)
 
 
 class ProfileRouter:
@@ -102,16 +137,25 @@ class ProfileRouter:
         color_id: Optional[str],
         kit_is_full: Optional[Callable[[str, str, str], bool]] = None,
     ) -> str:
+        return self.route_with_details(part_id, color_id, kit_is_full)[0]
+
+    def route_with_details(
+        self,
+        part_id: str,
+        color_id: Optional[str],
+        kit_is_full: Optional[Callable[[str, str, str], bool]] = None,
+    ) -> tuple[str, dict[str, Any]]:
         part = str(part_id)
         color = None if color_id in (None, "", ANY_COLOR) else str(color_id)
         # A variant never fills a kit: kits take only the exact parts they list.
         for candidate, kits in ((part, True), *((base, False) for base in base_part_ids(part))):
-            category = self._match(candidate, color, kit_is_full, kits)
-            if category is not None:
-                return category
+            matched = self._match(candidate, color, kit_is_full, kits)
+            if matched is not None:
+                category, detail = matched
+                return category, {**detail, "matched_part_id": candidate}
         if self.fallback_by == "color" and color is not None:
-            return f"color_{color}"
-        return self.default
+            return f"color_{color}", {"kind": "color_fallback", "color_id": color}
+        return self.default, {"kind": "default"}
 
     def _match(
         self,
@@ -119,8 +163,8 @@ class ProfileRouter:
         color: Optional[str],
         kit_is_full: Optional[Callable[[str, str, str], bool]],
         kits: bool,
-    ) -> Optional[str]:
-        for kind, category, parts, colors in self.rules:
+    ) -> Optional[tuple[str, dict[str, Any]]]:
+        for index, (kind, category, parts, colors) in enumerate(self.rules):
             if kind == "kit":
                 if not kits:
                     continue
@@ -129,7 +173,7 @@ class ProfileRouter:
                     continue
                 if kit_is_full is not None and kit_is_full(category, part, color or ANY_COLOR):
                     continue
-                return category
+                return category, {"kind": "kit", "rule_index": index}
             if parts is None:
                 # A rule for every part (by colour only) is no evidence about a
                 # variant; the exact part number alone may take it.
@@ -139,9 +183,9 @@ class ProfileRouter:
                 continue
             if colors is not None and color not in colors:
                 continue
-            return category
+            return category, {"kind": "rule", "rule_index": index}
         if self.fallback_by == "category" and part in self.fallback_map:
-            return self.fallback_map[part]
+            return self.fallback_map[part], {"kind": "category_fallback"}
         return None
 
 
@@ -196,6 +240,9 @@ class SortingProfile(ABC):
         a profile without kits ignores it."""
         return None
 
+    def routeExplanation(self, part_id: str, color_id: str) -> dict[str, Any] | None:
+        return None
+
     # Optional price-based override: a profile may declare a high_value_routing
     # block that reroutes any piece whose Hive moving-average price clears a
     # threshold into a chosen category (and thus that category's bin). Returns
@@ -218,6 +265,7 @@ class JsonSortingProfile(SortingProfile):
         self._gc = gc
         self._sorting_profile_path = gc.sorting_profile_path
         self.part_to_category: dict[str, str] = {}
+        self.part_quotas: dict[str, list[tuple[str, int]]] = {}
         self.default_category_id = MISC_CATEGORY
         self.set_inventories: dict[str, dict[str, Any]] | None = None
         self.artifact_hash: str = ""
@@ -262,13 +310,19 @@ class JsonSortingProfile(SortingProfile):
         self._loadRuntimeSortingProfile(data)
 
     def _loadRuntimeSortingProfile(self, data: dict) -> None:
+        validateQuotaProfile(data)
         self.default_category_id = str(data.get("default_category_id", MISC_CATEGORY))
         self.part_to_category = {}
+        self.part_quotas = {}
         program = data.get("program")
         self._router = ProfileRouter(program) if isinstance(program, dict) else None
         if self._router is None:
-            for part_id, category_id in (data.get("part_to_category") or {}).items():
-                self.part_to_category[str(part_id)] = str(category_id)
+            for part_id, value in (data.get("part_to_category") or {}).items():
+                key = str(part_id)
+                if isinstance(value, list):
+                    self.part_quotas[key] = validatedQuotaTiers(key, value)
+                else:
+                    self.part_to_category[key] = str(value)
         raw_set_inventories = data.get("set_inventories")
         self.set_inventories = raw_set_inventories if isinstance(raw_set_inventories, dict) else None
         self.artifact_hash = data.get("artifact_hash", "")
@@ -288,8 +342,26 @@ class JsonSortingProfile(SortingProfile):
     def getCategoryIdForPart(self, part_id: str, color_id: str = "any_color") -> str:
         if self._router is not None:
             return self._router.route(part_id, color_id, self._kit_is_full)
-        category = _flat_lookup(self.part_to_category, part_id, color_id)
-        return self.default_category_id if category is None else category
+        for part in (str(part_id), *base_part_ids(part_id)):
+            for key, count_color in ((f"{color_id}-{part}", color_id), (f"{ANY_COLOR}-{part}", None)):
+                tiers = self.part_quotas.get(key)
+                if tiers is not None:
+                    from bin_contents import current_part_counts_by_category
+
+                    counts = current_part_counts_by_category(part, count_color, [category for category, _ in tiers])
+                    for category, limit in tiers:
+                        if counts.get(category, 0) < limit:
+                            return category
+                    return self.default_category_id
+                if key in self.part_to_category:
+                    return self.part_to_category[key]
+        return self.default_category_id
+
+    def routeExplanation(self, part_id: str, color_id: str) -> dict[str, Any] | None:
+        if self._router is None:
+            return {"kind": "legacy_map_or_quota"}
+        category, detail = self._router.route_with_details(part_id, color_id, self._kit_is_full)
+        return {"category_id": category, **detail}
 
     def highValueCategoryId(self, price: Optional[float]) -> Optional[str]:
         cfg = self.high_value_routing

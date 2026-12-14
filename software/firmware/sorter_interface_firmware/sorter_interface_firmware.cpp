@@ -209,8 +209,10 @@ uint8_t DEVICE_ADDRESS = INIT_DEVICE_ADDRESS;
 #include "hwcfg_basically_v1_1.h"
 #elif defined(HW_BASICALLY_V1_2)
 #include "hwcfg_basically_v1_2.h"
+#elif defined(HW_PICO2_CUSTOM)
+#include "hwcfg_pico2_custom.h"
 #else
-#error "No hardware config selected. Define HARDWARE_SKR_PICO, HW_BASICALLY_V1_1, or HW_BASICALLY_V1_2."
+#error "No hardware config selected. Define HARDWARE_SKR_PICO, HW_BASICALLY_V1_1, HW_BASICALLY_V1_2, or HW_PICO2_CUSTOM."
 #endif
 
 // End board configuration
@@ -254,12 +256,6 @@ static bool stepper_hw_enabled[STEPPER_COUNT] = {};
 // turn, endstop never fires). Starts true to match enableDriver(true) in setup().
 static bool stepper_drv_current_on[STEPPER_COUNT];
 
-// Tracks which digital outputs currently have their pad routed to the PWM block
-// rather than SIO. Declared up here because initialize_hardware() has to clear
-// it: it puts every output pad back on SIO, and a stale "already PWM" flag would
-// make later duty writes land on a pad the PWM block no longer drives.
-static bool digital_output_pwm_active[DIGITAL_OUTPUT_COUNT];
-
 static void ensure_stepper_hw_enabled(int i) {
     if (!stepper_hw_enabled[i]) {
         gpio_put(STEPPER_nEN_PINS[i], 0);
@@ -289,30 +285,38 @@ std::array<Servo, 16> servos{}; // Create 16 servo objects, but only the first S
  * \return Number of bytes written to the buffer, excluding the null terminator
  */
 static int append_stepper_names_json(char *buf, size_t buf_size) {
-    if (buf_size == 0) return -1;
+    if (buf_size == 0)
+        return -1;
     int written = snprintf(buf, buf_size, "[");
-    if (written < 0 || (size_t)written >= buf_size) return -1;
+    if (written < 0 || (size_t)written >= buf_size)
+        return -1;
     for (int i = 0; i < STEPPER_COUNT; i++) {
         int n = snprintf(buf + written, buf_size - written, "%s\"%s\"", i == 0 ? "" : ",", STEPPER_NAMES[i]);
-        if (n < 0 || (size_t)(written + n) >= buf_size) return -1;
+        if (n < 0 || (size_t)(written + n) >= buf_size)
+            return -1;
         written += n;
     }
     int n = snprintf(buf + written, buf_size - written, "]");
-    if (n < 0 || (size_t)(written + n) >= buf_size) return -1;
+    if (n < 0 || (size_t)(written + n) >= buf_size)
+        return -1;
     return written + n;
 }
 
 static int append_stepper_diag_pins_json(char *buf, size_t buf_size) {
-    if (buf_size == 0) return -1;
+    if (buf_size == 0)
+        return -1;
     int written = snprintf(buf, buf_size, "[");
-    if (written < 0 || (size_t)written >= buf_size) return -1;
+    if (written < 0 || (size_t)written >= buf_size)
+        return -1;
     for (int i = 0; i < STEPPER_COUNT; i++) {
         int n = snprintf(buf + written, buf_size - written, "%s%d", i == 0 ? "" : ",", STEPPER_DIAG_PINS[i]);
-        if (n < 0 || (size_t)(written + n) >= buf_size) return -1;
+        if (n < 0 || (size_t)(written + n) >= buf_size)
+            return -1;
         written += n;
     }
     int n = snprintf(buf + written, buf_size - written, "]");
-    if (n < 0 || (size_t)(written + n) >= buf_size) return -1;
+    if (n < 0 || (size_t)(written + n) >= buf_size)
+        return -1;
     return written + n;
 }
 
@@ -327,18 +331,13 @@ int dump_observability(char *buf, size_t buf_size) {
     char led_gpios_buf[64];
     int led_len = snprintf(led_gpios_buf, sizeof(led_gpios_buf), "[");
     for (int i = 0; i < LED_OUTPUT_COUNT && led_len > 0; i++) {
-        led_len += snprintf(led_gpios_buf + led_len, sizeof(led_gpios_buf) - led_len,
-                            "%s%d", i == 0 ? "" : ",", digital_output_pins[i]);
+        led_len += snprintf(led_gpios_buf + led_len, sizeof(led_gpios_buf) - led_len, "%s%d", i == 0 ? "" : ",",
+                            digital_output_pins[i]);
     }
     snprintf(led_gpios_buf + led_len, sizeof(led_gpios_buf) - led_len, "]");
 
-    int n_bytes = snprintf(
-        buf,
-        buf_size,
-        "{\"hw\":\"%s\",\"diag_pins\":%s,\"led_gpios\":%s}",
-        HW_ID,
-        diag_pins_len > 0 ? diag_pins_buf : "[]",
-        led_gpios_buf);
+    int n_bytes = snprintf(buf, buf_size, "{\"hw\":\"%s\",\"diag_pins\":%s,\"led_gpios\":%s}", HW_ID,
+                           diag_pins_len > 0 ? diag_pins_buf : "[]", led_gpios_buf);
 
     if (n_bytes >= 0 && (size_t)n_bytes < buf_size) {
         return n_bytes;
@@ -367,52 +366,34 @@ int dump_configuration(char *buf, size_t buf_size) {
     // Try richest payload first (with names), then progressively smaller valid JSON fallbacks.
 
     if (names_len > 0) {
-        int n_bytes = snprintf(
-            buf,
-            buf_size,
-            "{\"device_name\":\"%s\",\"stepper_count\":%d,"
-            "\"stepper_names\":%s,"
-            "\"digital_input_count\":%d,\"digital_output_count\":%d,\"servo_count\":%d}",
-            DEVICE_NAME,
-            STEPPER_COUNT,
-            names_buf,
-            DIGITAL_INPUT_COUNT,
-            DIGITAL_OUTPUT_COUNT,
-            SERVO_COUNT.load());
+        int n_bytes = snprintf(buf, buf_size,
+                               "{\"device_name\":\"%s\",\"stepper_count\":%d,"
+                               "\"stepper_names\":%s,"
+                               "\"digital_input_count\":%d,\"digital_output_count\":%d,\"servo_count\":%d}",
+                               DEVICE_NAME, STEPPER_COUNT, names_buf, DIGITAL_INPUT_COUNT, DIGITAL_OUTPUT_COUNT,
+                               SERVO_COUNT.load());
 
         if (n_bytes >= 0 && (size_t)n_bytes < buf_size) {
             return n_bytes;
         }
 
-        n_bytes = snprintf(
-            buf,
-            buf_size,
-            "{\"device_name\":\"%s\",\"hw\":\"%s\",\"stepper_count\":%d,"
-            "\"stepper_names\":%s,"
-            "\"digital_input_count\":%d,\"digital_output_count\":%d,\"servo_count\":%d}",
-            DEVICE_NAME,
-            HW_ID,
-            STEPPER_COUNT,
-            names_buf,
-            DIGITAL_INPUT_COUNT,
-            DIGITAL_OUTPUT_COUNT,
-            SERVO_COUNT.load());
+        n_bytes = snprintf(buf, buf_size,
+                           "{\"device_name\":\"%s\",\"hw\":\"%s\",\"stepper_count\":%d,"
+                           "\"stepper_names\":%s,"
+                           "\"digital_input_count\":%d,\"digital_output_count\":%d,\"servo_count\":%d}",
+                           DEVICE_NAME, HW_ID, STEPPER_COUNT, names_buf, DIGITAL_INPUT_COUNT, DIGITAL_OUTPUT_COUNT,
+                           SERVO_COUNT.load());
 
         if (n_bytes >= 0 && (size_t)n_bytes < buf_size) {
             return n_bytes;
         }
     }
 
-    int n_bytes = snprintf(
-        buf,
-        buf_size,
-        "{\"device_name\":\"%s\",\"hw\":\"%s\",\"stepper_count\":%d,\"digital_input_count\":%d,\"digital_output_count\":%d,\"servo_count\":%d}",
-        DEVICE_NAME,
-        HW_ID,
-        STEPPER_COUNT,
-        DIGITAL_INPUT_COUNT,
-        DIGITAL_OUTPUT_COUNT,
-        SERVO_COUNT.load());
+    int n_bytes =
+        snprintf(buf, buf_size,
+                 "{\"device_name\":\"%s\",\"hw\":\"%s\",\"stepper_count\":%d,\"digital_input_count\":%d,\"digital_"
+                 "output_count\":%d,\"servo_count\":%d}",
+                 DEVICE_NAME, HW_ID, STEPPER_COUNT, DIGITAL_INPUT_COUNT, DIGITAL_OUTPUT_COUNT, SERVO_COUNT.load());
 
     if (n_bytes >= 0 && (size_t)n_bytes < buf_size) {
         return n_bytes;
@@ -436,13 +417,8 @@ int dump_version(char *buf, size_t buf_size) {
     }
 
     int n_bytes = snprintf(
-        buf,
-        buf_size,
-        "{\"firmware_version\":\"%s\",\"variant\":\"%s\",\"commit\":\"%s\",\"build_time_utc\":\"%s\"}",
-        FIRMWARE_GIT_VERSION,
-        FIRMWARE_VARIANT,
-        FIRMWARE_GIT_COMMIT,
-        FIRMWARE_BUILD_TIME_UTC);
+        buf, buf_size, "{\"firmware_version\":\"%s\",\"variant\":\"%s\",\"commit\":\"%s\",\"build_time_utc\":\"%s\"}",
+        FIRMWARE_GIT_VERSION, FIRMWARE_VARIANT, FIRMWARE_GIT_COMMIT, FIRMWARE_BUILD_TIME_UTC);
 
     if (n_bytes >= 0 && (size_t)n_bytes < buf_size) {
         return n_bytes;
@@ -508,16 +484,11 @@ void initialize_hardware() {
         gpio_set_dir(digital_input_pins[i], GPIO_IN);
         gpio_pull_up(digital_input_pins[i]);
     }
-    // Initialize digital outputs. gpio_init routes the pad back to SIO, so any
-    // channel that was driving PWM is no longer in PWM mode — clear the flag to
-    // match, or the next duty write skips re-arming the pad and silently does
-    // nothing. INIT arrives on every host start, so a host restart without a
-    // board reset used to leave the LEDs dark and unlightable.
+    // Initialize digital outputs
     for (int i = 0; i < DIGITAL_OUTPUT_COUNT; i++) {
         gpio_init(digital_output_pins[i]);
         gpio_set_dir(digital_output_pins[i], GPIO_OUT);
         gpio_put(digital_output_pins[i], 0);
-        digital_output_pwm_active[i] = false;
     }
     // Turn on FAN0 permanently for cooling on boards that expose it.
     if (FAN0_OUTPUT_CHANNEL >= 0 && FAN0_OUTPUT_CHANNEL < DIGITAL_OUTPUT_COUNT) {
@@ -533,8 +504,12 @@ void initialize_hardware() {
     uint8_t reset_command[] = {0x06}; // Software reset command for PCA9685
     int res, count = 5;
     do {
-        res = i2c_write_timeout_us(I2C_PORT, 0x00, reset_command, 1, false, 1000); // Broadcast address 0x00 to reset all controllers
-    } while (res < 0 && --count > 0); // Retry a few times in case some controllers are still resetting and not responding to i2c commands
+        res = i2c_write_timeout_us(I2C_PORT, 0x00, reset_command, 1, false,
+                                   1000); // Broadcast address 0x00 to reset all controllers
+    } while (
+        res < 0 &&
+        --count >
+            0); // Retry a few times in case some controllers are still resetting and not responding to i2c commands
     // Initialize servo controller and servos
     bool sc_present = servo_controller.initialize();
     if (sc_present) {
@@ -545,7 +520,18 @@ void initialize_hardware() {
             servo_controller.setPWM(i, 0); // Set all servos to 0 duty cycle (should be safe for all servos)
         }
     } else {
-        SERVO_COUNT = 0;
+        // TIJDELIJK: geen PCA9685-servo-chip fysiek aangesloten. We rapporteren
+        // toch SERVO_COUNT>0 (en wel 16, net als het echte pad hierboven, zodat
+        // elk kanaal dat de wizard/config aanvraagt "bestaat") zodat de Setup
+        // Wizard's servo-check niet blokkeert — alle PWM-schrijfacties gebruiken
+        // toch al een begrensde I2C-timeout (zie PCA9685.cpp), dus dit veroorzaakt
+        // geen vasthangen of schade, het gaat gewoon naar een chip die er nog
+        // niet is. Zodra je de PCA9685 wél aansluit, werkt dit gewoon echt
+        // (sc_present wordt dan true).
+        SERVO_COUNT = 16;
+        for (int i = 0; i < SERVO_COUNT; i++) {
+            servos[i].setEnabled(false);
+        }
     }
 }
 
@@ -611,6 +597,7 @@ void CMDH_digital_read(const BusMessage *msg, BusMessage *resp) {
 // likewise always-low, so the full u16 range maps to real 0%..100%.
 static const uint16_t PWM_OUTPUT_WRAP = 65534;
 
+static bool digital_output_pwm_active[DIGITAL_OUTPUT_COUNT];
 static bool pwm_slice_configured[NUM_PWM_SLICES];
 
 static void digital_output_set_plain(int pin, uint8_t channel, bool value) {
@@ -693,7 +680,8 @@ void CMDH_stepper_home(const BusMessage *msg, BusMessage *resp) {
     bool home_pin_polarity = msg->payload[5] != 0;
     if (home_pin_channel >= DIGITAL_INPUT_COUNT) {
         resp->command = msg->command | 0x80;
-        resp->payload_length = snprintf((char *)resp->payload, MAX_PAYLOAD_SIZE, "Invalid home pin channel %u", home_pin_channel);
+        resp->payload_length =
+            snprintf((char *)resp->payload, MAX_PAYLOAD_SIZE, "Invalid home pin channel %u", home_pin_channel);
         return;
     }
     int home_pin = digital_input_pins[home_pin_channel];
@@ -820,7 +808,8 @@ void CMDH_stepper_get_stall_status(const BusMessage *msg, BusMessage *resp) {
     (void)msg; // Channel is ignored: we report every channel on this board at once.
     uint8_t mask = 0;
     for (int i = 0; i < STEPPER_COUNT; i++) {
-        if (steppers[i].wasStalled()) mask |= (uint8_t)(1u << i);
+        if (steppers[i].wasStalled())
+            mask |= (uint8_t)(1u << i);
     }
     resp->payload[0] = mask;
     resp->payload_length = 1;

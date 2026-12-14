@@ -37,3 +37,12 @@ def _isolate_installed_models_dir(tmp_path_factory: pytest.TempPathFactory, monk
 
     if registry is not None:
         registry.invalidate_registry()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_set_progress_saves(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Saved set progress runs go to a tmp dir, never next to the developer's
+    local_state.sqlite."""
+    folder = tmp_path_factory.mktemp("set-progress-saves")
+    monkeypatch.setenv("SET_PROGRESS_SAVES_DIR", str(folder))
+    return folder
