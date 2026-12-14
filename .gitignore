@@ -43,5 +43,5 @@ software/sorteros/v3/build/.env
 /backups/
 
 .DS_Store
-
+.vscode
 docs/scripts/__pycache__/
