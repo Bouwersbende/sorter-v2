@@ -1,0 +1,32 @@
+version: 2
+
+multi-ecosystem-groups:
+  all-dependencies:
+    schedule:
+      interval: "weekly"
+
+updates:
+  - package-ecosystem: "npm"
+    directories:
+      - "/docs"
+      - "/parts-calculator"
+      - "/software/hive/frontend"
+      - "/software/sorter-design-system"
+      - "/software/sorter/frontend"
+      - "/software/sorteros/portal/frontend"
+      - "/software/sorteros/sorteros-setup"
+    multi-ecosystem-group: "all-dependencies"
+
+  - package-ecosystem: "uv"
+    directories:
+      - "/software/hive/backend"
+      - "/software/sorter/backend"
+      - "/software/training"
+    multi-ecosystem-group: "all-dependencies"
+
+  - package-ecosystem: "pip"
+    directories:
+      - "/parts-calculator/catalog"
+      - "/software/scripts/cam-sim"
+      - "/software/sorter/backend"
+    multi-ecosystem-group: "all-dependencies"
