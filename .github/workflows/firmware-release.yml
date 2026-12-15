@@ -2,11 +2,16 @@ name: Firmware Release
 
 on:
   push:
+    branches:
+      - '**'
     tags:
       - 'firmware/v*'
+    paths:
+      - 'software/firmware/sorter_interface_firmware/**'
+      - '.github/workflows/firmware-release.yml'
 
 jobs:
-  build-and-release:
+  build:
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -26,37 +31,31 @@ jobs:
         working-directory: software/firmware/sorter_interface_firmware
         run: make setup
 
-      - name: Build feeder-v1-1
+      - name: Build custom Pico 2 firmware
         working-directory: software/firmware/sorter_interface_firmware
-        run: make build-feeder-v1-1
+        run: make build-pico2-custom
 
-      - name: Build distribution-v1-1
-        working-directory: software/firmware/sorter_interface_firmware
-        run: make build-distribution-v1-1
-
-      - name: Build distribution-v1-2
-        working-directory: software/firmware/sorter_interface_firmware
-        run: make build-distribution-v1-2
-
-      - name: Build feeder-skr
-        working-directory: software/firmware/sorter_interface_firmware
-        run: make build-feeder-skr
-
-      - name: Build distribution-skr
-        working-directory: software/firmware/sorter_interface_firmware
-        run: make build-distribution-skr
-
-      - name: Rename artifacts
+      - name: Name firmware file
         working-directory: software/firmware/sorter_interface_firmware
         run: |
-          VER=${GITHUB_REF_NAME#firmware/}
-          cp build-feeder-v1-1/sorter_interface_firmware.uf2        basically-v1-1-feeder-${VER}.uf2
-          cp build-distribution-v1-1/sorter_interface_firmware.uf2   basically-v1-1-distribution-${VER}.uf2
-          cp build-distribution-v1-2/sorter_interface_firmware.uf2   basically-v1-2-distribution-${VER}.uf2
-          cp build-feeder-skr/sorter_interface_firmware.uf2          feeder-skr-${VER}.uf2
-          cp build-distribution-skr/sorter_interface_firmware.uf2    distribution-skr-${VER}.uf2
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION=${GITHUB_REF_NAME#firmware/}
+            FILENAME="pico2-custom-${VERSION}.uf2"
+          else
+            FILENAME="pico2-custom-${GITHUB_SHA}.uf2"
+          fi
+          cp build-pico2-custom/sorter_interface_firmware.uf2 "$FILENAME"
 
-      - name: Build firmware-only release notes
+      - name: Upload preview firmware
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico2-custom-${{ github.sha }}
+          path: software/firmware/sorter_interface_firmware/pico2-custom-${{ github.sha }}.uf2
+          retention-days: 14
+
+      - name: Build firmware release notes
+        if: startsWith(github.ref, 'refs/tags/')
         run: |
           CURRENT="$GITHUB_REF_NAME"
           PREV=$(git tag -l 'firmware/v*' | sort -V | awk -v cur="$CURRENT" '$0==cur{print prev} {prev=$0}')
@@ -77,39 +76,30 @@ jobs:
           fi
           cat >> RELEASE_NOTES.md <<'EOF'
 
-          ## Firmware files
+          ## Firmware file
 
-          Flash the `.uf2` for your board revision and role. Hold BOOTSEL while plugging in the Pico, then drag the file onto the RPI-RP2 drive.
-
-          **basically v1-1** — labeled either "Feeder" or "Distribution" on the board. Download both:
-          - `feeder-v1-1` → the board controlling the feeder stages
-          - `distribution-v1-1` → the board controlling the chute and bin tower
-
-          **basically v1-2** — has 5 total steppers. Only one firmware needed:
-          - `distribution-v1-2` → handles everything on the v1-2 board
-
-          **SKR Pico** — labeled either "Feeder" or "Distribution" on the board. Download both:
-          - `feeder-skr` → the board controlling the feeder stages
-          - `distribution-skr` → the board controlling the chute and bin tower
-
-          | File | Board | Role |
-          |------|-------|------|
-          | `basically-v1-1-feeder-*.uf2` | basically v1-1 | Feeder MB |
-          | `basically-v1-1-distribution-*.uf2` | basically v1-1 | Distribution MB |
-          | `basically-v1-2-distribution-*.uf2` | basically v1-2 | Distribution MB (all-in-one) |
-          | `feeder-skr-*.uf2` | SKR Pico | Feeder MB |
-          | `distribution-skr-*.uf2` | SKR Pico | Distribution MB |
+          Download `pico2-custom-*.uf2` for the custom Pico 2 board. Hold BOOTSEL while plugging in the Pico, then drag the file onto the RPI-RP2 drive.
           EOF
 
       - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           name: "Firmware ${{ github.ref_name }}"
           generate_release_notes: false
           body_path: RELEASE_NOTES.md
-          files: |
-            software/firmware/sorter_interface_firmware/basically-v1-1-feeder-*.uf2
-            software/firmware/sorter_interface_firmware/basically-v1-1-distribution-*.uf2
-            software/firmware/sorter_interface_firmware/basically-v1-2-distribution-*.uf2
-            software/firmware/sorter_interface_firmware/feeder-skr-*.uf2
-            software/firmware/sorter_interface_firmware/distribution-skr-*.uf2
+          files: software/firmware/sorter_interface_firmware/pico2-custom-*.uf2
+
+      - name: Keep only the three newest firmware releases
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -t TAGS < <(gh release list --limit 1000 --json tagName --jq '.[].tagName' | grep '^firmware/v' | sort -V)
+          if (( ${#TAGS[@]} > 3 )); then
+            DELETE_COUNT=$((${#TAGS[@]} - 3))
+            for TAG in "${TAGS[@]:0:DELETE_COUNT}"; do
+              echo "Deleting old firmware release and tag: $TAG"
+              gh release delete "$TAG" --yes --cleanup-tag
+            done
+          fi
