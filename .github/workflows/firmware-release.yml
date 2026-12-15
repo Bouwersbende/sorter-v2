@@ -74,13 +74,14 @@ jobs:
           else
             echo "_No firmware changes since the previous release._" >> RELEASE_NOTES.md
           fi
+          
           cat >> RELEASE_NOTES.md <<'EOF'
 
           ## Firmware file
 
           Download `pico2-custom-*.uf2` for the custom Pico 2 board. Hold BOOTSEL while plugging in the Pico, then drag the file onto the RPI-RP2 drive.
           EOF
-
+          
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
