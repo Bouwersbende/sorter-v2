@@ -4,6 +4,13 @@ name: Sorter backend tests
 # client it imports from software/hive/sorter-client.
 
 on:
+  push:
+    branches:
+      - dev
+    paths:
+      - 'software/sorter/backend/**'
+      - 'software/hive/sorter-client/**'
+      - '.github/workflows/sorter-backend-tests.yml'
   pull_request:
     paths:
       - 'software/sorter/backend/**'
