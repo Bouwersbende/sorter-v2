@@ -12,7 +12,7 @@ ifneq ($(wildcard $(HOMEBREW_LLVM)/clang),)
 	HOST_CXX := $(HOMEBREW_LLVM)/clang++
 endif
 
-.PHONY: setup build \
+.PHONY: setup build build-pico2-custom \
         build-feeder-v1-1 build-distribution-v1-1 flash-feeder-v1-1 flash-distribution-v1-1 \
         build-feeder-v1-2 build-distribution-v1-2 flash-feeder-v1-2 flash-distribution-v1-2 \
         build-feeder-skr build-distribution-skr
@@ -25,6 +25,11 @@ $(PICO_SDK_PATH)/pico_sdk_init.cmake:
 	cd $(PICO_SDK_PATH) && git submodule update --init --depth 1
 
 build: build-feeder-v1-1 build-distribution-v1-1
+
+build-pico2-custom: setup
+	@mkdir -p build-pico2-custom
+	@cd build-pico2-custom && CC=$(HOST_CC) CXX=$(HOST_CXX) cmake -DFIRMWARE_ROLE=distribution -DHW_PICO2_CUSTOM=ON $(CMAKE_FLAGS) .. && CC=$(HOST_CC) CXX=$(HOST_CXX) make -j$(NPROC)
+	@echo "Custom Pico 2 firmware built: build-pico2-custom/sorter_interface_firmware.uf2"
 
 build-feeder-v1-1: setup
 	@mkdir -p build-feeder-v1-1

@@ -33,6 +33,7 @@ It is recommended to open this project using Visual Studio Code with the RP2040 
 You can customize the firmware build using CMake options:
 
 - `HW_SKR_PICO`: Enable compilation for SKR Pico hardware (default: OFF)
+- `HW_PICO2_CUSTOM`: Enable the custom Pico 2 hardware configuration
 - `FIRMWARE_ROLE`: Select logical actuator naming profile (`feeder` or `distribution`, default: `feeder`)
 - `INIT_DEVICE_NAME`: Set the initial device name (defaults to `FEEDER MB` for `feeder` role and `DISTRIBUTION MB` for `distribution` role)
 - `INIT_DEVICE_ADDRESS`: Set the initial device address (default: 0x42)
@@ -44,6 +45,18 @@ cmake -DHW_SKR_PICO=ON -DFIRMWARE_ROLE=distribution -DINIT_DEVICE_NAME="DISTRIBU
 ```
 
 This will enable SKR Pico hardware support, use the `distribution` naming profile, set the device name to "DISTRIBUTOR", and the device address to 0x01.
+
+### Custom Pico 2 firmware
+
+Build the custom Pico 2 configuration used by the firmware release workflow:
+
+```sh
+make build-pico2-custom
+```
+
+The generated UF2 is `build-pico2-custom/sorter_interface_firmware.uf2`. This build uses the distribution naming profile for the custom board's five steppers.
+
+Firmware source pushes create a downloadable preview artifact that expires after 14 days. Pushing a `firmware/v*` tag publishes an official GitHub Release; the workflow retains the newest three firmware releases and removes older releases, their UF2 assets, and their tags.
 
 ## Building Two Firmware Variants (Feeder + Distribution)
 
